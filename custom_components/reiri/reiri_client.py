@@ -29,6 +29,24 @@ LOGIN_BAD_CREDENTIALS = ("wrong_passwd", "no_acname")
 LOGIN_BLOCKED = "block_period"  # 3 second lockout after a failed attempt
 
 
+def _generate_key_pair():
+    """Generate an RSA key pair; return the private key and PKCS#1 public PEM.
+
+    CPU-heavy (a second or more on low-power hardware), so it must not be
+    called on the event loop.
+    """
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+        backend=default_backend()
+    )
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.PKCS1
+    ).decode('utf-8')
+    return private_key, public_pem
+
+
 class ReiriClient:
     def __init__(self, ip, username, password, port=52001, timeout=30):
         self.ip = ip
@@ -38,7 +56,7 @@ class ReiriClient:
         self.uri = f"ws://{self.ip}:{self.port}/"
         self.websocket = None
         self.private_key = None
-        self.public_key = None
+        self.public_pem = None
         self.common_key = None
         self.iv = None
         self._lock = asyncio.Lock()
@@ -51,6 +69,8 @@ class ReiriClient:
         """Connect to the Reiri controller."""
         _LOGGER.debug(f"Initiating connection to {self.uri}")
         try:
+            # Before opening the socket, so no hub session is held meanwhile.
+            await self._ensure_key_pair()
             self.websocket = await asyncio.wait_for(websockets.connect(self.uri), timeout=self.timeout)
             _LOGGER.info(f"Connected to {self.uri}")
             await self._handshake()
@@ -61,24 +81,24 @@ class ReiriClient:
             _LOGGER.exception(f"Unexpected error during connection: {e}")
             raise ReiriConnectionError(f"Unexpected connection error: {e}") from e
 
+    async def _ensure_key_pair(self):
+        """Create the RSA key pair on first use, off the event loop.
+
+        The pair is kept for the life of the client and reused on reconnect;
+        the controller still issues a new AES key for every connection.
+        """
+        if self.private_key is None:
+            loop = asyncio.get_running_loop()
+            self.private_key, self.public_pem = await loop.run_in_executor(
+                None, _generate_key_pair
+            )
+
     async def _handshake(self):
         """Perform RSA handshake to exchange keys."""
         _LOGGER.debug("Starting handshake...")
         try:
-            # Generate RSA Key Pair
-            self.private_key = rsa.generate_private_key(
-                public_exponent=65537,
-                key_size=2048,
-                backend=default_backend()
-            )
-            public_key = self.private_key.public_key()
-            pem_pkcs1 = public_key.public_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PublicFormat.PKCS1
-            ).decode('utf-8')
-
             # Send Public Key
-            msg = [None, None, ["sys_info", pem_pkcs1]]
+            msg = [None, None, ["sys_info", self.public_pem]]
             await self.websocket.send(json.dumps(msg))
 
             # Receive Common Key
