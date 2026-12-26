@@ -51,9 +51,10 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   audit config-flow validation, which opens and closes a second session while
   the integration is running.
 
-- **Confirm the 1.4.0 controls on the real hub.** The filter reset, off timer
-  and wall controller locks follow the vendor app but have only been tested
-  against the fake hub.
+- **Finish confirming the 1.4.0 controls.** The real hub accepted and reported
+  the off timer and all four wall controller locks within 0.2 s on 26 December
+  2026. That is the hub's own record: still to see are a wall controller
+  refusing a locked button, the timer stopping a unit, and the filter reset.
 
 - **Renamed climate attributes, before Home Assistant 2027.11.** 2026.12 warns
   that `_attr_temperature_unit`, `_attr_current_temperature` and
