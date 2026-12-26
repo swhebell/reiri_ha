@@ -18,7 +18,7 @@ _COMMON = {
     "type": "Ac", "comm_stat": True, "stat": "on", "mode": "C", "actual_mode": "C",
     "csp": 24.0, "hsp": 20.0, "sp_step": 0.1, "csp_range": [16, 32], "hsp_range": [16, 32],
     "mode_cap": {"F": True, "C": True, "H": True, "D": True}, "temp": 25.1, "otemp": 30,
-    "filter": "off", "thermo": "on", "fan": "on", "defrost": "off", "th_step": 6, "sys_id": 0,
+    "filter": "off", "thermo": "on", "fan": "on", "defrost": "off", "heater": "off", "th_step": 6, "sys_id": 0,
     "off_timer": "off", "off_duration": 60, "rc_proh_cap": True,
     "rop_proh": False, "rmode_proh": False, "rsp_proh": False, "rfan_proh": False,
 }
@@ -36,6 +36,7 @@ class FakeHub:
     def __init__(self):
         self.points = copy.deepcopy(POINTS)
         self.password = "my pass word"
+        self.info = {"model": "H01", "ver": "1.8.1", "macaddr": "AA:BB:CC:00:00:01"}
         self.login_result = None  # override, e.g. "block_period"
         self.op_result = "OK"
         self.silent = set()  # requests that get no reply
@@ -91,7 +92,7 @@ class FakeHub:
                     secret = serialization.load_pem_public_key(rest[0].encode()).encrypt(
                         crypto.iv, padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)
                     )
-                    reply = {"common_key": base64.b64encode(secret).decode()}
+                    reply = {**self.info, "common_key": base64.b64encode(secret).decode()}
                     await ws.send(json.dumps([None, None, ["sys_info", reply]]))
                 elif command == "login":
                     self.logins.append(json.loads(crypto._decrypt(rest[0])))

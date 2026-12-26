@@ -7,7 +7,9 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD
-from .const import DOMAIN, DEFAULT_PORT
+from homeassistant.helpers.device_registry import format_mac
+
+from .const import DOMAIN, DEFAULT_PORT, is_mac
 from .reiri_client import LOGIN_BLOCKED, ReiriAuthError, ReiriClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +27,15 @@ DATA_SCHEMA = vol.Schema(
     }
 )
 
+# A blank password keeps the current one.
+RECONFIGURE_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_IP_ADDRESS): str,
+        vol.Required(CONF_USERNAME): str,
+        vol.Optional(CONF_PASSWORD): str,
+    }
+)
+
 REAUTH_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
@@ -33,8 +44,10 @@ REAUTH_SCHEMA = vol.Schema(
 )
 
 
-async def _validate_input(ip_address: str, username: str, password: str) -> None:
+async def _validate_input(ip_address: str, username: str, password: str) -> str | None:
     """Validate that we can connect and log in with the given credentials.
+
+    Returns the controller's MAC address, or None if it does not give one.
 
     Raises ConnectionError if the controller cannot be reached, PermissionError
     if the credentials are rejected and LoginBlocked if the controller is in its
@@ -53,6 +66,8 @@ async def _validate_input(ip_address: str, username: str, password: str) -> None
             if client.last_login_result == LOGIN_BLOCKED:
                 raise LoginBlocked
             raise PermissionError("Login failed")
+        mac = client.info.get("macaddr")
+        return format_mac(mac) if mac else None
     except (PermissionError, LoginBlocked):
         raise
     except ReiriAuthError as e:
@@ -68,6 +83,23 @@ class ReiriConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    async def _async_try(self, data: Mapping[str, Any], errors: dict[str, str]) -> str | None:
+        """Log in with ``data``. Returns the MAC address, or fills in ``errors``."""
+        try:
+            return await _validate_input(
+                data[CONF_IP_ADDRESS], data[CONF_USERNAME], data[CONF_PASSWORD]
+            )
+        except ConnectionError:
+            errors["base"] = "cannot_connect"
+        except PermissionError:
+            errors["base"] = "invalid_auth"
+        except LoginBlocked:
+            errors["base"] = "login_blocked"
+        except Exception:
+            _LOGGER.exception("Unexpected exception")
+            errors["base"] = "unknown"
+        return None
+
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
         errors = {}
@@ -76,29 +108,54 @@ class ReiriConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ip_address = user_input[CONF_IP_ADDRESS].strip()
             user_input[CONF_IP_ADDRESS] = ip_address
 
-            await self.async_set_unique_id(ip_address)
-            self._abort_if_unique_id_configured()
+            # Before connecting, which would use another of the hub's sessions
+            self._async_abort_entries_match({CONF_IP_ADDRESS: ip_address})
 
-            try:
-                await _validate_input(
-                    ip_address, user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
-                )
-            except ConnectionError:
-                errors["base"] = "cannot_connect"
-            except PermissionError:
-                errors["base"] = "invalid_auth"
-            except LoginBlocked:
-                errors["base"] = "login_blocked"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
+            mac = await self._async_try(user_input, errors)
+            if not errors:
+                await self.async_set_unique_id(mac or ip_address)
+                # A known controller at a new address: update its entry instead
+                self._abort_if_unique_id_configured(updates=user_input)
                 return self.async_create_entry(
                     title=f"Reiri ({ip_address})", data=user_input
                 )
 
         return self.async_show_form(
             step_id="user", data_schema=DATA_SCHEMA, errors=errors
+        )
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Change the address or credentials of an existing entry."""
+        errors = {}
+        entry = self._get_reconfigure_entry()
+
+        if user_input is not None:
+            data = {**entry.data, **user_input}
+            data[CONF_IP_ADDRESS] = data[CONF_IP_ADDRESS].strip()
+            mac = await self._async_try(data, errors)
+            if not errors:
+                unique_id = mac or entry.unique_id
+                await self.async_set_unique_id(unique_id)
+                if is_mac(entry.unique_id):
+                    self._abort_if_unique_id_mismatch(reason="wrong_controller")
+                elif unique_id != entry.unique_id:
+                    # Not identified by MAC yet, so it cannot be compared
+                    self._abort_if_unique_id_configured()
+                old_title = f"Reiri ({entry.data[CONF_IP_ADDRESS]})"
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=unique_id,
+                    title=f"Reiri ({data[CONF_IP_ADDRESS]})" if entry.title == old_title else entry.title,
+                    data=data,
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                RECONFIGURE_SCHEMA,
+                user_input or {k: entry.data[k] for k in (CONF_IP_ADDRESS, CONF_USERNAME)},
+            ),
+            errors=errors,
         )
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]):
@@ -112,20 +169,8 @@ class ReiriConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ip_address = reauth_entry.data[CONF_IP_ADDRESS]
 
         if user_input is not None:
-            try:
-                await _validate_input(
-                    ip_address, user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
-                )
-            except ConnectionError:
-                errors["base"] = "cannot_connect"
-            except PermissionError:
-                errors["base"] = "invalid_auth"
-            except LoginBlocked:
-                errors["base"] = "login_blocked"
-            except Exception:
-                _LOGGER.exception("Unexpected exception")
-                errors["base"] = "unknown"
-            else:
+            await self._async_try({**reauth_entry.data, **user_input}, errors)
+            if not errors:
                 return self.async_update_reload_and_abort(
                     reauth_entry, data_updates=user_input
                 )

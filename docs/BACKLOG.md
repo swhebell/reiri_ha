@@ -37,6 +37,10 @@ and the catalog review note under Publicity, updated on 26 December 2026.
 | Units that are not the cool/heat master follow it (`mode: "T"`) | 1.4.0 |
 | Fault sensor, `hvac_action`, filter reset button | 1.4.0 |
 | Off timer, wall controller locks and `th_step`, disabled by default | 1.4.0 |
+| `climate.turn_on`, `turn_off` and `toggle` | 1.5.0 |
+| [10] Reconfigure flow; hub identified by MAC address; model and firmware shown | 1.5.0 |
+| [5] Swing hidden without a reported louvre position | 1.5.0 |
+| Climate entities only for points of type `Ac`; auxiliary heater sensor | 1.5.0 |
 
 ## High priority
 
@@ -51,10 +55,6 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   audit config-flow validation, which opens and closes a second session while
   the integration is running.
 
-- **`climate.turn_on`, `turn_off` and `toggle` are refused.** The entity does
-  not declare `TURN_ON`/`TURN_OFF`, so Home Assistant raises
-  `ServiceNotSupported`. Reproduced in 1.4.0; `set_hvac_mode: off` works. Turn
-  on should send only `stat: "on"`, keeping the unit's mode.
 - **Finish confirming the 1.4.0 controls.** The real hub accepted and reported
   the off timer and all four wall controller locks within 0.2 s on 26 December
   2026. That is the hub's own record: still to see are a wall controller
@@ -78,30 +78,18 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   `FAN_HIGH` for the modes that map, keep `medium-low`/`medium-high` custom.
   Gets translations and icons in the UI. Also [20]: replace the two if-chains
   with one dict pair as already done for HVAC modes.
-- **[5] Swing capability default.** `flap_cap.D` defaults to 3 when missing,
-  so units without louvre data get a swing selector that does nothing. Hide
-  swing unless the capability is explicitly reported and `flap` is not `null`:
-  jamiepenney's ducted unit reports `D: 5` with `flap: null`.
-- **[10] Reconfigure flow.** Let the user change the hub IP without deleting
-  the entry. Identify the hub by `macaddr` from the `sys_info` reply, which we
-  discard, so an entry cannot be pointed at a different hub. Migrate the
-  `unique_id` from the IP. The same reply has the model and firmware version
-  for the device page, and the MAC would fix the shared controller device below.
-- **Only air conditioners should become climate entities.** Every named point
-  does now; a hub with a Z-Wave switch would show it as a climate entity that
-  can only be off. Check `type == "Ac"`.
-- **Auxiliary heat sensor** from `heater`, for units that have one.
 - **[21] Diagnostics.** Add `diagnostics.py` dumping the redacted point list so
   bug reports carry the data shapes that have caused most issues.
-- **`temp` is the return-air sensor.** Reads high while the fan is off.
-  Document in the README; consider an attribute flagging the reading as stale
-  when `fan` is `off`.
+- **`temp` is the return-air sensor.** Reads high while the fan is off (in the
+  README since 1.5.0). Consider an attribute flagging the reading as stale when
+  `fan` is `off`.
 
 ## Low priority
 
 - **Two hubs would share one controller device.** The controller identifier is
-  the constant `(DOMAIN, "controller")`. Make it unique per config entry, with
-  a device registry migration.
+  the constant `(DOMAIN, "controller")`. Use the MAC address (the entry's
+  `unique_id` since 1.5.0), with a device registry migration. Unit ids such as
+  `dcpa1:1-00001` would clash between hubs too.
 - **[4] Setpoint behaviour in auto/dry/fan modes.** `sp` is `null` in
   `mplist` on this hardware, so target temperature is unknown outside cool and
   heat. Decide whether to show a low/high range in auto or hide the setpoint.

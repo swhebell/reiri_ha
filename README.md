@@ -19,7 +19,7 @@ The integration establishes a persistent WebSocket connection to the Reiri contr
 *   **Live Updates**: Changes made on a wall controller or in the Reiri app appear in Home Assistant when the controller announces them, without waiting for the next poll.
 *   **Optimistic State Updates**: The Reiri hardware can be slow to acknowledge commands. This integration shows your change immediately, and restores the previous value if the command fails.
 *   **Fan & Mode Control**: Supports standard operating modes and unit-specific fan speeds.
-*   **Optional Extras**: An off timer, locks for the wall controller and a demand level are available for each unit. They are disabled by default; enable them on the unit's device page.
+*   **Optional Extras**: An off timer, locks for the wall controller, an auxiliary heater sensor and a demand level are available for each unit. They are disabled by default; enable them on the unit's device page.
 *   **Tested Hardware**: Verified on a **Daikin VRV** setup with nine indoor units. Compatibility with other Reiri-connected models is not guaranteed. If it works (or doesn't) on your hardware, please say so in [Discussions](https://github.com/swhebell/reiri_ha/discussions) so the compatibility list can grow.
 
 <!-- ha-marketplace:exclude-start -->
@@ -50,11 +50,15 @@ Required information:
 *   **IP Address**: The local IP address of the Reiri hub.
 *   **Credentials**: Reiri username and password.
 
+If the hub's address or your password changes, choose **Reconfigure** from the integration's menu. Your entities and their history are kept.
+
 ## Heating and Cooling on a Shared Outdoor Unit
 
 On a heat pump system, the indoor units connected to one outdoor unit all heat or all cool. One of them is the cool/heat master, which is chosen on a wall controller, not in Reiri. The others follow it. They can be turned on and off and set to fan or dry by themselves, but asking one to heat while its master is cooling (or the reverse) gives an error naming the master. Change the master, or change all the units in one action.
 
 ## Known Limitations
+
+**Room Temperature**: The current temperature comes from the unit's return-air sensor, which measures moving air properly only while the fan runs. With the fan off it can read several degrees high. Use a separate room sensor for automations that depend on the temperature while a unit is off.
 
 **State Update Latency**: The controller takes a few seconds to confirm most changes, and about 30 seconds for fan speed. It can occasionally take longer. After a command, Home Assistant shows the requested value until the controller confirms it, or for up to 60 seconds. Fan speed changes, which the controller sometimes drops, are checked and sent again if needed, for up to three minutes.
 
@@ -66,6 +70,14 @@ If this integration does not meet your requirements, the following alternatives 
 *   **Direct DIII-Net Connection**: The underlying F1/F2 bus protocol is proprietary. Community projects (e.g., P1P2Serial) exist that attempt to reverse-engineer this protocol, though this approach requires custom hardware and carries higher implementation complexity.
 
 ## Changelog
+
+### 1.5.0
+*   Support the `climate.turn_on`, `climate.turn_off` and `climate.toggle` actions, which were refused. Turning a unit on keeps its last mode.
+*   Add **Reconfigure**, to change the hub's address or credentials without removing the integration.
+*   Identify the hub by its MAC address instead of its IP address, and show its model and firmware version. Existing setups are converted automatically.
+*   Create climate entities for air conditioners only, not for other devices connected to the hub.
+*   Hide the swing control on units that do not report a louvre position.
+*   Add an auxiliary heater sensor, disabled by default.
 
 ### 1.4.0
 *   Units that share an outdoor unit now follow its cool/heat master, as in the Reiri app. Asking such a unit for the opposite of the shared mode gives an error that names the master.

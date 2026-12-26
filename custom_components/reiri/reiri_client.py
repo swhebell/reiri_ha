@@ -73,6 +73,8 @@ class ReiriClient:
         # Result code from the most recent login reply, e.g. "OK", "wrong_passwd",
         # "block_period". None if no reply has been received yet.
         self.last_login_result = None
+        # What the controller says about itself: "model", "ver", "macaddr", ...
+        self.info = {}
         # Latest known state of every unit: the last point list plus the change
         # of state ("cos") pushes received since. Replaced, never mutated.
         self.points = {}
@@ -148,6 +150,7 @@ class ReiriClient:
                                 )
                             )
                             self.iv = self.common_key
+                            self.info = {k: v for k, v in payload.items() if k != "common_key"}
                             _LOGGER.debug("Handshake successful, common key received")
                             break
         except asyncio.TimeoutError:

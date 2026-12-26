@@ -86,8 +86,8 @@ async def async_setup_entry(
 
     entities = []
     for point_id, point_data in coordinator.data.items():
-        # Filter for HVAC units (assuming all points are climate entities for now)
-        if "name" in point_data:
+        # The controller can also have switches, sensors and other devices.
+        if "name" in point_data and point_data.get("type", "Ac") == "Ac":
             entities.append(ReiriClimate(coordinator, client, point_id, controller_device_id))
 
     async_add_entities(entities)
@@ -100,7 +100,13 @@ class ReiriClimate(ReiriControlEntity, ClimateEntity):
         """Initialize the climate device."""
         super().__init__(coordinator, client, point_id, controller_device_id)
         self._attr_temperature_unit = UnitOfTemperature.CELSIUS
-        self._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE
+        self._attr_supported_features = (
+            ClimateEntityFeature.TARGET_TEMPERATURE
+            | ClimateEntityFeature.FAN_MODE
+            | ClimateEntityFeature.TURN_ON
+            | ClimateEntityFeature.TURN_OFF
+        )
+        self._has_louvre = False
         self._fan_check: asyncio.Task | None = None
         self._update_attrs()
 
@@ -120,13 +126,8 @@ class ReiriClimate(ReiriControlEntity, ClimateEntity):
         self._attr_current_temperature = _to_float(point_data.get("temp"))
 
         # HVAC Mode
-        mode = point_data.get("mode")
-        if mode == FOLLOW_MASTER:
-            mode = point_data.get("actual_mode")
-        if point_data.get("stat") == "off":
-            hvac_mode = HVACMode.OFF
-        else:
-            hvac_mode = REIRI_TO_HA_MODE.get(mode, HVACMode.AUTO)
+        mode = self._mode_code
+        hvac_mode = HVACMode.OFF if point_data.get("stat") == "off" else self._mode_when_on
         self._attr_hvac_mode = self._resolve(HVAC_MODE, hvac_mode)
         self._attr_hvac_action = self._action(point_data, mode)
 
@@ -183,14 +184,11 @@ class ReiriClimate(ReiriControlEntity, ClimateEntity):
 
         # Swing Modes List & Feature Support
         flap_caps = point_data.get("flap_cap", {})
-        # Default to 3 if D is missing, similar to webapp, unless capabilities are totally missing
-        # If flap_caps is empty, it might mean no info, assume supported or not?
-        # Webapp says: if !isEmpty(point_info) -> check flap_cap.D.
-        
-        # We will assume supported if flap_cap is present or D is not 0.
-        flap_steps = flap_caps.get("D", 3)
-        
-        if flap_steps == 0:
+        flap_steps = flap_caps.get("D") or 0
+        # Some ducted units claim louvre steps but never report a position.
+        self._has_louvre = self._has_louvre or flap is not None
+
+        if flap_steps == 0 or not self._has_louvre:
             # No flap control supported
             self._attr_supported_features &= ~ClimateEntityFeature.SWING_MODE
             self._attr_swing_modes = None
@@ -208,6 +206,16 @@ class ReiriClimate(ReiriControlEntity, ClimateEntity):
             # We will err on the side of exposing standard 5 steps if supported.
             swing_modes.extend([str(i) for i in range(flap_steps)])
             self._attr_swing_modes = swing_modes
+
+    @property
+    def _mode_code(self) -> str | None:
+        """The unit's mode, whether or not it is on."""
+        mode = self._point.get("mode")
+        return self._point.get("actual_mode") if mode == FOLLOW_MASTER else mode
+
+    @property
+    def _mode_when_on(self) -> HVACMode:
+        return REIRI_TO_HA_MODE.get(self._mode_code, HVACMode.AUTO)
 
     @staticmethod
     def _action(point_data: dict[str, Any], mode: str | None) -> HVACAction:
@@ -281,6 +289,14 @@ class ReiriClimate(ReiriControlEntity, ClimateEntity):
         # An unconfirmed setpoint belongs to the old mode.
         self._pending.pop(TARGET_TEMPERATURE, None)
         await self._async_send(command, {HVAC_MODE: hvac_mode})
+
+    async def async_turn_on(self) -> None:
+        """Turn on in the mode the unit was last in."""
+        await self._async_send({"stat": "on"}, {HVAC_MODE: self._mode_when_on})
+
+    async def async_turn_off(self) -> None:
+        """Turn off."""
+        await self.async_set_hvac_mode(HVACMode.OFF)
 
     async def async_set_swing_mode(self, swing_mode):
         """Set new target swing operation."""

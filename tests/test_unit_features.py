@@ -1,7 +1,9 @@
 """Tests of following the cool/heat master, and of the per-unit extras."""
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from custom_components.reiri.const import DOMAIN
 
 from .fake_hub import DUCTED, UNIT, until
 from .test_integration import LOUNGE, attr, call
@@ -128,6 +130,7 @@ async def test_extras_are_disabled_by_default(hass, hub, loaded):
         "sensor.lounge_demand_level", "number.lounge_off_timer_duration", "switch.lounge_off_timer",
         "switch.lounge_lock_wall_on_off", "switch.lounge_lock_wall_mode",
         "switch.lounge_lock_wall_temperature", "switch.lounge_lock_wall_fan_speed",
+        "binary_sensor.lounge_auxiliary_heater",
     }
 
 
@@ -160,3 +163,59 @@ async def test_failed_switch_goes_back(hass, entity_registry_enabled_by_default,
             "switch", "turn_on", {"entity_id": "switch.lounge_off_timer"}, blocking=True
         )
     assert state(hass, "switch.lounge_off_timer") == "off"
+
+
+async def test_auxiliary_heater(hass, entity_registry_enabled_by_default, hub, loaded):
+    heater = "binary_sensor.lounge_auxiliary_heater"
+    assert state(hass, heater) == "off"
+    await hub.push({UNIT: {"heater": "on"}})
+    await until(lambda: state(hass, heater) == "on")
+
+
+async def test_turn_on_keeps_the_mode(hass, hub, loaded):
+    await call(hass, "turn_off")
+    await until(lambda: hub.points[UNIT]["stat"] == "off")
+    assert state(hass, LOUNGE) == "off"
+    await hub.push({UNIT: {"mode": "F", "temp": 20.0}})
+    await until(lambda: attr(hass, "current_temperature") == 20.0)
+    hub.apply = False
+    await call(hass, "turn_on")
+    assert state(hass, LOUNGE) == "fan_only"  # before the hub confirms
+    assert hub.commands == [{UNIT: {"stat": "off"}}, {UNIT: {"stat": "on"}}]
+
+
+async def test_toggle(hass, hub, loaded):
+    await call(hass, "toggle")
+    await until(lambda: hub.points[UNIT]["stat"] == "off")
+    await call(hass, "toggle")
+    assert hub.commands == [{UNIT: {"stat": "off"}}, {UNIT: {"stat": "on"}}]
+
+
+async def test_only_air_conditioners_are_climate_entities(hass, hub, entry):
+    hub.points["zw:1-00001"] = {"type": "Switch", "name": "Pump", "stat": "off", "comm_stat": True}
+    del hub.points[DUCTED]["type"]  # not reported: assume an air conditioner
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert set(hass.states.async_entity_ids("climate")) == {LOUNGE, STUDY}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_swing_needs_a_reported_position(hass, hub, entry):
+    hub.points[UNIT]["flap"] = None  # a ducted unit that claims louvre steps
+    del hub.points[DUCTED]["flap_cap"]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert attr(hass, "swing_modes") is None
+    assert attr(hass, "swing_modes", STUDY) is None
+    for flap, shown in ((2, "2"), (None, None)):
+        await hub.push({UNIT: {"flap": flap}})
+        await until(lambda: attr(hass, "swing_mode") == shown)
+        assert attr(hass, "swing_modes")  # once seen, it stays
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_controller_identity(hass, hub, loaded):
+    assert loaded.unique_id == "aa:bb:cc:00:00:01"  # was the IP address
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), loaded.entry_id)
+    (device,) = [d for d in devices if (DOMAIN, "controller") in d.identifiers]
+    assert (device.model_id, device.sw_version) == ("H01", "1.8.1")
