@@ -18,12 +18,14 @@ _COMMON = {
     "type": "Ac", "comm_stat": True, "stat": "on", "mode": "C", "actual_mode": "C",
     "csp": 24.0, "hsp": 20.0, "sp_step": 0.1, "csp_range": [16, 32], "hsp_range": [16, 32],
     "mode_cap": {"F": True, "C": True, "H": True, "D": True}, "temp": 25.1, "otemp": 30,
-    "filter": "off", "thermo": "on", "fan": "on",
+    "filter": "off", "thermo": "on", "fan": "on", "defrost": "off", "th_step": 6, "sys_id": 0,
+    "off_timer": "off", "off_duration": 60, "rc_proh_cap": True,
+    "rop_proh": False, "rmode_proh": False, "rsp_proh": False, "rfan_proh": False,
 }
 POINTS = {
-    UNIT: {**_COMMON, "name": "Lounge", "fanstep": "A", "fanstep_cap": {"S": 3, "A": True},
+    UNIT: {**_COMMON, "name": "Lounge", "ch_master": True, "fanstep": "A", "fanstep_cap": {"S": 3, "A": True},
            "flap": 0, "flap_cap": {"D": 5, "S": True}},
-    DUCTED: {**_COMMON, "name": "Study", "fanstep": None, "fanstep_cap": {"S": 2, "A": False},
+    DUCTED: {**_COMMON, "name": "Study", "ch_master": False, "fanstep": None, "fanstep_cap": {"S": 2, "A": False},
              "flap_cap": {"D": 0, "S": False, "A": False}},
 }
 
@@ -116,6 +118,12 @@ class FakeHub:
 
     def _effect(self, point_id, fields):
         fields = dict(fields)
+        if fields.pop("cl_filter", None) == "on":
+            fields["filter"] = "off"
+        if fields.get("mode") == "T":
+            fields["mode"] = self.points[point_id]["actual_mode"]
+        elif fields.get("mode") in ("C", "H"):
+            fields["actual_mode"] = fields["mode"]
         if "sp" in fields:
             mode = fields.get("mode", self.points[point_id]["mode"])
             fields["hsp" if mode == "H" else "csp"] = fields.pop("sp")

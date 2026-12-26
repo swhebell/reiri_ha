@@ -129,7 +129,7 @@ nine indoor units, point IDs `dcpa1:1-00001` to `-00010`:
 - Every unit reports `csp_range`, `hsp_range`, `sp_step`, `csp_limit`,
   `hsp_limit` and `temp_limit`.
 
-## Hub data this integration does not use
+## Hub data beyond the basic controls
 
 From the vendor web app's source and read-only requests to this project's hub
 on 26 December 2026.
@@ -138,10 +138,21 @@ Unit fields present in `mplist` and `cos`:
 
 - `error` and `alert`: per the vendor app, `{code: bool}`, where a true value is
   an active fault or alert. Absent on all nine units, so not seen live.
-- `ch_master`: the unit may choose heating or cooling. The vendor app never
-  sends `C` or `H` to other units; it sends `mode: "T"` (follow the master).
-  `sys_id` appears to group units on the same outdoor unit. `actual_mode` is
-  the mode in effect.
+- `ch_master`: the unit is the cool/heat master of its outdoor unit. Daikin
+  manuals: units on one heat pump outdoor unit share heating or cooling, only
+  the master can change it, and the master is chosen on a wall controller
+  ([BRC1E73](https://www.manualslib.com/manual/915445/Daikin-Brc1e73.html?page=18),
+  [RXYQ-P](https://www.daikin.eu/content/dam/document-library/operation-manuals/ac/vrv/rxyq-py1k/RXYQ-PY1K_PYLK_4PWEN4759-1A_Operation%20manuals_English.pdf)).
+  For other units the vendor app sends `mode: "T"` (follow the master), never
+  `C` or `H`. Tested on a follower while the shared mode was cooling: `C` and
+  `T` both return it from fan to cooling in about 5 s, and it then reports `C`.
+  Asking a follower for the opposite mode is untested. `sys_id` appears to
+  group units by outdoor unit, but group 0 here has two masters, one of them
+  the unit that also has a different `p_code` and no outdoor reading, so 0 may
+  also mean "not known". `actual_mode` is the shared mode, also while a
+  follower is in fan mode.
+- Reiri also has its own Auto Changeover groups (`changeover`), a separate
+  feature. This hub does not answer `get_groups`.
 - `defrost`, `fan`, `heater`, `foff` (forced off), `fthoff` (forced thermostat
   off): `"on"`/`"off"`.
 - `th_step`: 0 when idle, 6 to 12 on running units. Not used by the vendor app;

@@ -4,7 +4,7 @@
 [![version](https://img.shields.io/github/v/release/swhebell/reiri_ha)](https://github.com/swhebell/reiri_ha)
 [![validate](https://github.com/swhebell/reiri_ha/actions/workflows/validate.yml/badge.svg)](https://github.com/swhebell/reiri_ha/actions/workflows/validate.yml)
 
-Local control of **Daikin VRV / VRF air conditioners** through a **Reiri Home** hub, from Home Assistant. Each indoor unit becomes a climate entity with mode, setpoint, fan speed and swing control, plus sensors for outdoor temperature, filter status and compressor state. Everything runs over your local network; no cloud account or internet connection is needed.
+Local control of **Daikin VRV / VRF air conditioners** through a **Reiri Home** hub, from Home Assistant. Each indoor unit becomes a climate entity with mode, setpoint, fan speed and swing control, plus sensors for outdoor temperature, filter status, compressor state and faults. Everything runs over your local network; no cloud account or internet connection is needed.
 
 If you have a Reiri hub (Daikin's Reiri Home controller) talking to your VRV system, this integration lets you control every zone from Home Assistant.
 
@@ -19,6 +19,7 @@ The integration establishes a persistent WebSocket connection to the Reiri contr
 *   **Live Updates**: Changes made on a wall controller or in the Reiri app appear in Home Assistant when the controller announces them, without waiting for the next poll.
 *   **Optimistic State Updates**: The Reiri hardware can be slow to acknowledge commands. This integration shows your change immediately, and restores the previous value if the command fails.
 *   **Fan & Mode Control**: Supports standard operating modes and unit-specific fan speeds.
+*   **Optional Extras**: An off timer, locks for the wall controller and a demand level are available for each unit. They are disabled by default; enable them on the unit's device page.
 *   **Tested Hardware**: Verified on a **Daikin VRV** setup with nine indoor units. Compatibility with other Reiri-connected models is not guaranteed. If it works (or doesn't) on your hardware, please say so in [Discussions](https://github.com/swhebell/reiri_ha/discussions) so the compatibility list can grow.
 
 <!-- ha-marketplace:exclude-start -->
@@ -49,6 +50,10 @@ Required information:
 *   **IP Address**: The local IP address of the Reiri hub.
 *   **Credentials**: Reiri username and password.
 
+## Heating and Cooling on a Shared Outdoor Unit
+
+On a heat pump system, the indoor units connected to one outdoor unit all heat or all cool. One of them is the cool/heat master, which is chosen on a wall controller, not in Reiri. The others follow it. They can be turned on and off and set to fan or dry by themselves, but asking one to heat while its master is cooling (or the reverse) gives an error naming the master. Change the master, or change all the units in one action.
+
 ## Known Limitations
 
 **State Update Latency**: The controller takes a few seconds to confirm most changes, and about 30 seconds for fan speed. It can occasionally take longer. After a command, Home Assistant shows the requested value until the controller confirms it, or for up to 60 seconds. Fan speed changes, which the controller sometimes drops, are checked and sent again if needed, for up to three minutes.
@@ -61,6 +66,14 @@ If this integration does not meet your requirements, the following alternatives 
 *   **Direct DIII-Net Connection**: The underlying F1/F2 bus protocol is proprietary. Community projects (e.g., P1P2Serial) exist that attempt to reverse-engineer this protocol, though this approach requires custom hardware and carries higher implementation complexity.
 
 ## Changelog
+
+### 1.4.0
+*   Units that share an outdoor unit now follow its cool/heat master, as in the Reiri app. Asking such a unit for the opposite of the shared mode gives an error that names the master.
+*   Show the outdoor temperature as unknown when a unit has no reading, instead of 0 degrees.
+*   Show whether each unit is cooling, heating, drying, running its fan, idle or defrosting.
+*   Add a fault sensor for each unit, with the active codes as an attribute.
+*   Add a button that resets the filter reminder.
+*   Add an off timer, wall controller locks and an experimental demand level sensor, all disabled by default.
 
 ### 1.3.0
 *   Requires Home Assistant 2026.8 or later. This has been the case since 1.2.2 but was not declared.

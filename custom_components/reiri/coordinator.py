@@ -32,6 +32,8 @@ class ReiriDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         )
         self.client = client
         self._consecutive_failures = 0
+        # Last mode sent to each unit that may choose one: (mode, monotonic time)
+        self.mode_requests: dict[str, tuple[str, float]] = {}
         client.set_push_callback(self._handle_push)
 
     @callback

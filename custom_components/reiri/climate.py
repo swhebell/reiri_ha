@@ -2,22 +2,21 @@
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
 from typing import Any, Optional
 
 from homeassistant.components.climate import ATTR_HVAC_MODE, ClimateEntity
 from homeassistant.components.climate.const import (
+    HVACAction,
     HVACMode,
     ClimateEntityFeature,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
 from .const import DOMAIN
-from .entity import ReiriEntity
+from .entity import PENDING_TIMEOUT, ReiriControlEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,26 +40,23 @@ REIRI_TO_HA_FAN = {
 }
 HA_TO_REIRI_FAN = {v: k for k, v in REIRI_TO_HA_FAN.items()}
 
-# A requested value is shown until the controller reports it, or for this long.
-PENDING_TIMEOUT = 60
-
 # The controller sometimes drops fan speed changes without an error, so check
 # that the change landed and send it again if not.
 FAN_CHECK_DELAY = 45
 FAN_RESENDS = 3
 
+# Seconds a follower waits for a mode change sent to its master in the same action
+MASTER_GRACE = 1
+
+# Heating or cooling is shared by all units on an outdoor unit and chosen by
+# its cool/heat master. This tells any other unit to use the shared mode.
+FOLLOW_MASTER = "T"
+SHARED_MODES = (HVACMode.COOL, HVACMode.HEAT)
+
 HVAC_MODE = "hvac_mode"
 TARGET_TEMPERATURE = "target_temperature"
 FAN_MODE = "fan_mode"
 SWING_MODE = "swing_mode"
-
-
-@dataclass
-class PendingValue:
-    """A value sent to the controller that it has not reported back yet."""
-
-    value: Any
-    expires: float
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -97,7 +93,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class ReiriClimate(ReiriEntity, ClimateEntity):
+class ReiriClimate(ReiriControlEntity, ClimateEntity):
     """Representation of a Reiri Climate Device."""
 
     def __init__(self, coordinator, client, point_id, controller_device_id):
@@ -105,38 +101,13 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
         super().__init__(coordinator, client, point_id, controller_device_id)
         self._attr_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE
-        self._pending: dict[str, PendingValue] = {}
-        self._cancel_expiry: CALLBACK_TYPE | None = None
         self._fan_check: asyncio.Task | None = None
         self._update_attrs()
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop timers and background checks."""
         self._stop_fan_check()
-        if self._cancel_expiry:
-            self._cancel_expiry()
-            self._cancel_expiry = None
         await super().async_will_remove_from_hass()
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self._update_attrs()
-        self.async_write_ha_state()
-
-    def _resolve(self, field: str, reported: Any) -> Any:
-        """Return the value to show: the pending one, or what is reported.
-
-        A pending value is dropped once the controller reports it, so later
-        changes made elsewhere show immediately, or when it expires.
-        """
-        pending = self._pending.get(field)
-        if pending is None:
-            return reported
-        if pending.value == reported or time.monotonic() >= pending.expires:
-            del self._pending[field]
-            return reported
-        return pending.value
 
     def _update_attrs(self):
         """Update attributes from coordinator data."""
@@ -150,11 +121,14 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
 
         # HVAC Mode
         mode = point_data.get("mode")
+        if mode == FOLLOW_MASTER:
+            mode = point_data.get("actual_mode")
         if point_data.get("stat") == "off":
             hvac_mode = HVACMode.OFF
         else:
             hvac_mode = REIRI_TO_HA_MODE.get(mode, HVACMode.AUTO)
         self._attr_hvac_mode = self._resolve(HVAC_MODE, hvac_mode)
+        self._attr_hvac_action = self._action(point_data, mode)
 
         # Target Temperature, for the mode shown: while a mode change is
         # pending that is the new mode, not the one the hub still reports.
@@ -235,60 +209,55 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
             swing_modes.extend([str(i) for i in range(flap_steps)])
             self._attr_swing_modes = swing_modes
 
-    async def _async_send(
-        self, command: dict[str, Any], shown: dict[str, Any], timeout: float = PENDING_TIMEOUT
-    ) -> None:
-        """Send a command, showing the new values until the controller confirms.
-
-        If the command fails the previous values are restored and the caller
-        gets an error.
-        """
-        expires = time.monotonic() + timeout
-        sent = {field: PendingValue(value, expires) for field, value in shown.items()}
-        self._pending.update(sent)
-        self._update_attrs()
-        self.async_write_ha_state()
-
-        try:
-            await self._client.operate({self._point_id: command})
-        except Exception as err:
-            for field, pending in sent.items():
-                # Leave it alone if a newer command has replaced it.
-                if self._pending.get(field) is pending:
-                    del self._pending[field]
-            self._update_attrs()
-            self.async_write_ha_state()
-            raise HomeAssistantError(f"{self.name}: command failed: {err}") from err
-
-        self._schedule_expiry()
-
-    @callback
-    def _schedule_expiry(self) -> None:
-        """Show the reported state again once unconfirmed values expire."""
-        if self._cancel_expiry:
-            self._cancel_expiry()
-            self._cancel_expiry = None
-        if not self._pending:
-            return
-        next_expiry = min(pending.expires for pending in self._pending.values())
-
-        @callback
-        def _expired(_now) -> None:
-            self._cancel_expiry = None
-            self._update_attrs()
-            self.async_write_ha_state()
-            self._schedule_expiry()
-
-        self._cancel_expiry = async_call_later(
-            self.hass, max(next_expiry - time.monotonic(), 0) + 0.5, _expired
-        )
-
     @staticmethod
-    def _mode_command(hvac_mode: HVACMode) -> dict[str, Any]:
-        """Return the fields that switch a unit to a mode."""
+    def _action(point_data: dict[str, Any], mode: str | None) -> HVACAction:
+        """Return what the unit is doing right now."""
+        if point_data.get("stat") == "off":
+            return HVACAction.OFF
+        if point_data.get("defrost") == "on":
+            return HVACAction.DEFROSTING
+        if mode == "F":
+            return HVACAction.FAN if point_data.get("fan") == "on" else HVACAction.IDLE
+        if point_data.get("thermo") == "on":
+            if mode == "D":
+                return HVACAction.DRYING
+            # In auto, actual_mode is the one in effect
+            running = mode if mode in ("C", "H") else point_data.get("actual_mode")
+            return HVACAction.HEATING if running == "H" else HVACAction.COOLING
+        return HVACAction.IDLE
+
+    async def _async_mode_command(self, hvac_mode: HVACMode) -> dict[str, Any]:
+        """Return the fields that switch this unit to a mode."""
         if hvac_mode == HVACMode.OFF:
             return {"stat": "off"}
-        return {"stat": "on", "mode": HA_TO_REIRI_MODE[hvac_mode]}
+        point_data = self._point
+        requests = self.coordinator.mode_requests
+        if point_data.get("ch_master") is not False or hvac_mode not in SHARED_MODES:
+            requests[self._point_id] = (hvac_mode, time.monotonic())
+            return {"stat": "on", "mode": HA_TO_REIRI_MODE[hvac_mode]}
+
+        if REIRI_TO_HA_MODE.get(point_data.get("actual_mode"), hvac_mode) != hvac_mode:
+            masters = {
+                point_id: data.get("name", point_id).strip()
+                for point_id, data in self.coordinator.data.items()
+                if data.get("ch_master") and data.get("sys_id") == point_data.get("sys_id")
+            }
+            if not masters:
+                # Nothing to follow, so let the controller decide.
+                return {"stat": "on", "mode": HA_TO_REIRI_MODE[hvac_mode]}
+            # One action may address all units at once; let the master go first.
+            await asyncio.sleep(MASTER_GRACE)
+            if not any(
+                requests.get(point_id, (None, 0))[0] == hvac_mode
+                and time.monotonic() - requests[point_id][1] < PENDING_TIMEOUT
+                for point_id in masters
+            ):
+                raise ServiceValidationError(
+                    f"{self.name} cannot switch to {hvac_mode}: it shares an outdoor unit, "
+                    f"so it follows the cool/heat master ({' or '.join(masters.values())}). "
+                    "Change the mode there."
+                )
+        return {"stat": "on", "mode": FOLLOW_MASTER}
 
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature, and the mode if given."""
@@ -297,7 +266,7 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
         command: dict[str, Any] = {}
         shown: dict[str, Any] = {}
         if hvac_mode is not None:
-            command.update(self._mode_command(hvac_mode))
+            command.update(await self._async_mode_command(hvac_mode))
             shown[HVAC_MODE] = hvac_mode
         if temperature is not None:
             # 'sp' is the generic setpoint key; the hub applies it to the mode.
@@ -308,9 +277,10 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
 
     async def async_set_hvac_mode(self, hvac_mode):
         """Set new target hvac mode."""
+        command = await self._async_mode_command(hvac_mode)
         # An unconfirmed setpoint belongs to the old mode.
         self._pending.pop(TARGET_TEMPERATURE, None)
-        await self._async_send(self._mode_command(hvac_mode), {HVAC_MODE: hvac_mode})
+        await self._async_send(command, {HVAC_MODE: hvac_mode})
 
     async def async_set_swing_mode(self, swing_mode):
         """Set new target swing operation."""

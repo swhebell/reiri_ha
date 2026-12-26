@@ -33,6 +33,10 @@ and the catalog review note under Publicity, updated on 26 December 2026.
 | [11] Duplicate failure logging removed; backoff kept to protect the hub's session pool | 1.3.0 |
 | [17] Tests against a fake hub, run in GitHub Actions | 1.3.0 |
 | Minimum Home Assistant version (2026.8, for `via_device_id`) declared in `hacs.json` | 1.3.0 |
+| Outdoor temperature of 0 without a reading shown as unknown | 1.4.0 |
+| Units that are not the cool/heat master follow it (`mode: "T"`) | 1.4.0 |
+| Fault sensor, `hvac_action`, filter reset button | 1.4.0 |
+| Off timer, wall controller locks and `th_step`, disabled by default | 1.4.0 |
 
 ## High priority
 
@@ -47,23 +51,17 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   audit config-flow validation, which opens and closes a second session while
   the integration is running.
 
-- **Outdoor temperature of 0 is not a reading.** A unit without one reports
-  `otemp: 0`, shown as 0 degrees. Report unknown, without hiding a real 0:
-  compare with the other units, or require the unit to have reported non-zero.
-- **Units that follow another unit's mode.** Where `ch_master` is false the
-  vendor app sends `mode: "T"`, never `C` or `H`. We send `C`/`H`. Test what the
-  hub does with each, then offer only the modes such a unit can use.
-- **Fault sensor.** Expose `error` and `alert` (`{code: bool}`) per unit as a
-  problem sensor with the active codes as an attribute.
+- **Confirm the 1.4.0 controls on the real hub.** The filter reset, off timer
+  and wall controller locks follow the vendor app but have only been tested
+  against the fake hub.
+
+- **Renamed climate attributes, before Home Assistant 2027.11.** 2026.12 warns
+  that `_attr_temperature_unit`, `_attr_current_temperature` and
+  `_attr_target_temperature` must become `_attr_native_*`. The new names do not
+  exist in 2026.8, our minimum, so this needs a higher minimum version.
 
 ## Medium priority
 
-- **Reset filter button.** Send `cl_filter: "on"`, as the vendor app does.
-- **More unit state.** `hvac_action` (cooling, heating, fan, idle, defrosting)
-  from `fan`, `thermo`, `defrost` and `actual_mode`; `th_step` as a diagnostic
-  sensor, disabled by default.
-- **Off timer and wall controller locks.** Number and switch entities for
-  `off_timer`/`off_duration` and the `*_proh` fields, disabled by default.
 - **[7] Setpoint limits and step.** Expose `min_temp`, `max_temp` and
   `target_temperature_step` from `csp_range`/`hsp_range` and `sp_step`, which
   every unit reports. Pick the range by active mode.
