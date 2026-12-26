@@ -33,6 +33,10 @@ and the catalog review note under Publicity, updated on 26 December 2026.
 | [11] Duplicate failure logging removed; backoff kept to protect the hub's session pool | 1.3.0 |
 | [17] Tests against a fake hub, run in GitHub Actions | 1.3.0 |
 | Minimum Home Assistant version (2026.8, for `via_device_id`) declared in `hacs.json` | 1.3.0 |
+| Outdoor temperature of 0 without a reading shown as unknown | 1.4.0 |
+| Units that are not the cool/heat master follow it (`mode: "T"`) | 1.4.0 |
+| Fault sensor, `hvac_action`, filter reset button | 1.4.0 |
+| Off timer, wall controller locks and `th_step`, disabled by default | 1.4.0 |
 
 ## High priority
 
@@ -46,6 +50,15 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   failed setup and timeouts; backoff is capped at five minutes. Still to do:
   audit config-flow validation, which opens and closes a second session while
   the integration is running.
+
+- **Confirm the 1.4.0 controls on the real hub.** The filter reset, off timer
+  and wall controller locks follow the vendor app but have only been tested
+  against the fake hub.
+
+- **Renamed climate attributes, before Home Assistant 2027.11.** 2026.12 warns
+  that `_attr_temperature_unit`, `_attr_current_temperature` and
+  `_attr_target_temperature` must become `_attr_native_*`. The new names do not
+  exist in 2026.8, our minimum, so this needs a higher minimum version.
 
 ## Medium priority
 

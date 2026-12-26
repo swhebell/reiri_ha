@@ -3,6 +3,7 @@ import logging
 
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorDeviceClass
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -32,6 +33,9 @@ async def async_setup_entry(
         
         if "thermo" in point_data:
             entities.append(ReiriCompressorBinarySensor(coordinator, client, point_id, controller_device_id))
+
+        if "name" in point_data:
+            entities.append(ReiriFaultBinarySensor(coordinator, client, point_id, controller_device_id))
 
     async_add_entities(entities)
 
@@ -73,3 +77,38 @@ class ReiriCompressorBinarySensor(ReiriEntity, BinarySensorEntity):
         val = point_data.get("thermo")
         # "on" means compressor is running
         return val == "on"
+
+
+class ReiriFaultBinarySensor(ReiriEntity, BinarySensorEntity):
+    """On while the unit reports a fault or alert."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, client, point_id, controller_device_id):
+        """Initialize."""
+        super().__init__(coordinator, client, point_id, controller_device_id)
+        self._attr_unique_id = f"{point_id}_fault"
+        self._attr_name = f"{coordinator.data[point_id].get('name', point_id)} Fault"
+
+    @property
+    def _codes(self) -> list[str]:
+        """Active codes. The fields are ``{code: active}`` and absent without faults."""
+        codes = []
+        for field in ("error", "alert"):
+            value = self._point.get(field)
+            if isinstance(value, dict):
+                codes.extend(str(code) for code, active in value.items() if active)
+            elif value:
+                codes.append(str(value))
+        return codes
+
+    @property
+    def is_on(self):
+        """Return true if there is an active fault."""
+        return bool(self._codes)
+
+    @property
+    def extra_state_attributes(self):
+        """Return the active codes."""
+        return {"codes": self._codes}

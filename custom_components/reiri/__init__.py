@@ -10,7 +10,7 @@ from .const import DOMAIN, CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD, DEFAUL
 from .reiri_client import ReiriClient
 from .coordinator import ReiriDataUpdateCoordinator
 
-PLATFORMS = ["climate", "sensor", "binary_sensor"]
+PLATFORMS = ["climate", "sensor", "binary_sensor", "button", "number", "switch"]
 
 # Configured via the UI config flow only; no YAML options.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
