@@ -8,7 +8,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD
 from .const import DOMAIN, DEFAULT_PORT
-from .reiri_client import LOGIN_BLOCKED, ReiriClient
+from .reiri_client import LOGIN_BLOCKED, ReiriAuthError, ReiriClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,9 +55,10 @@ async def _validate_input(ip_address: str, username: str, password: str) -> None
             raise PermissionError("Login failed")
     except (PermissionError, LoginBlocked):
         raise
-    except Exception as e:
+    except ReiriAuthError as e:
+        # No usable answer, e.g. a timeout. Says nothing about the credentials.
         _LOGGER.error("Login error: %s", e)
-        raise PermissionError from e
+        raise ConnectionError from e
     finally:
         await client.close()
 

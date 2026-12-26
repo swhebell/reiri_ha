@@ -111,6 +111,11 @@ nine indoor units, point IDs `dcpa1:1-00001` to `-00010`:
   any failed attempt, per the vendor web app).
 - Unsolicited frames on an idle connection: `cos` several times a minute, and
   an occasional plaintext `time`.
+- `cos` payloads are partial: `{point_id: {field: value}}`, with only the
+  fields that changed. Merging them onto an `mplist` baseline matched a fresh
+  `mplist` exactly in two captures of about a minute (26 December 2026).
+- `comm_stat` is `false` when the hub cannot reach a unit; the vendor app greys
+  the unit out. The app also batches several fields into one `op`.
 - `sp` is `null` in `mplist`; `csp` and `hsp` carry the setpoints.
 - `otemp` can be `0` on an idle unit.
 - `flap` is absent on units without louvre control.
