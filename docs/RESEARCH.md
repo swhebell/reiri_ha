@@ -111,6 +111,18 @@ nine indoor units, point IDs `dcpa1:1-00001` to `-00010`:
   any failed attempt, per the vendor web app).
 - Unsolicited frames on an idle connection: `cos` several times a minute, and
   an occasional plaintext `time`.
+- `cos` payloads are partial: `{point_id: {field: value}}`, with only the
+  fields that changed. Merging them onto an `mplist` baseline matched a fresh
+  `mplist` exactly in two captures of about a minute (26 December 2026).
+- Command timing on one unit (26 December 2026): the `op` reply takes 0.1 s and
+  only means accepted. The confirming `cos` followed after 3 to 6 s for `stat`
+  and `sp`, and 31 to 32 s for `fanstep`. All six commands were applied first
+  time, so the dropped `fanstep` writes reported on the DCPH01 were not
+  reproduced here. No field reverted after being confirmed.
+- Writing `sp` 25 in cooling with both setpoints at 26 also moved `hsp` to 25;
+  writing 26 again moved only `csp` back. `hsp` can be written directly.
+- `comm_stat` is `false` when the hub cannot reach a unit; the vendor app greys
+  the unit out. The app also batches several fields into one `op`.
 - `sp` is `null` in `mplist`; `csp` and `hsp` carry the setpoints.
 - `otemp` can be `0` on an idle unit.
 - `flap` is absent on units without louvre control.

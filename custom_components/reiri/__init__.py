@@ -1,17 +1,14 @@
 """The Reiri integration."""
 import asyncio
-import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant
 
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from .const import DOMAIN, CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD, DEFAULT_PORT
-from .reiri_client import LOGIN_BAD_CREDENTIALS, ReiriAuthError, ReiriClient
+from .reiri_client import ReiriClient
 from .coordinator import ReiriDataUpdateCoordinator
-
-_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["climate", "sensor", "binary_sensor"]
 
@@ -33,41 +30,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     client = ReiriClient(ip_address, username, password, DEFAULT_PORT)
 
-    try:
-        await client.connect()
-    except Exception as e:
-        _LOGGER.error("Error connecting to Reiri controller: %s", e)
-        raise ConfigEntryNotReady from e
+    coordinator = ReiriDataUpdateCoordinator(hass, entry, client)
 
-    try:
-        login_ok = await client.login()
-    except ReiriAuthError as e:
-        await client.close()
-        raise ConfigEntryNotReady(f"Login error: {e}") from e
-    except Exception as e:
-        await client.close()
-        _LOGGER.error("Error logging in to Reiri controller: %s", e)
-        raise ConfigEntryNotReady from e
-
-    if not login_ok:
-        await client.close()
-        result = client.last_login_result
-        if result in LOGIN_BAD_CREDENTIALS:
-            raise ConfigEntryAuthFailed(f"Reiri controller rejected the credentials ({result})")
-        # e.g. "block_period": the hub blocks logins for a few seconds after a
-        # failed attempt. Not a credential problem, so let HA retry.
-        raise ConfigEntryNotReady(f"Reiri controller refused login ({result}), will retry")
-
-    # Create coordinator
-    coordinator = ReiriDataUpdateCoordinator(hass, client)
-    
-    # Fetch initial data
+    # Connects, logs in and fetches the initial state. Rejected credentials
+    # start the reauth flow; anything else is retried by Home Assistant.
     try:
         await coordinator.async_config_entry_first_refresh()
     except Exception:
-        # HA retries setup with a new client; do not leave this session open.
+        # A retry uses a new client; do not leave this session open.
         await client.close()
         raise
+
+    async def _async_close(_event: Event) -> None:
+        await client.close()
+
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_close)
+    )
 
     # Register the controller device
     device_registry = dr.async_get(hass)

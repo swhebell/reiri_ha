@@ -10,13 +10,14 @@ If you have a Reiri hub (Daikin's Reiri Home controller) talking to your VRV sys
 
 ## How it Works
 
-The integration establishes a persistent WebSocket connection to the Reiri controller on the local network. It polls for state updates and sends commands which the controller translates to the underlying DIII-Net protocol used by the AC units. This allows for direct control without relying on cloud services.
+The integration establishes a persistent WebSocket connection to the Reiri controller on the local network. The controller announces changes as they happen, and the integration reads the full state once a minute to catch anything missed. It sends commands which the controller translates to the underlying DIII-Net protocol used by the AC units. This allows for direct control without relying on cloud services.
 
 ## Key Features
 
 *   **Local Control**: Communicates directly with the controller; no internet connection required.
 *   **Auto-Discovery**: Automatically detects connected AC units.
-*   **Optimistic State Updates**: The Reiri hardware can be slow to acknowledge commands (latency >60s). This integration updates the Home Assistant UI immediately upon user action to effectively manage this latency.
+*   **Live Updates**: Changes made on a wall controller or in the Reiri app appear in Home Assistant when the controller announces them, without waiting for the next poll.
+*   **Optimistic State Updates**: The Reiri hardware can be slow to acknowledge commands. This integration shows your change immediately, and restores the previous value if the command fails.
 *   **Fan & Mode Control**: Supports standard operating modes and unit-specific fan speeds.
 *   **Tested Hardware**: Verified on a **Daikin VRV** setup with nine indoor units. Compatibility with other Reiri-connected models is not guaranteed. If it works (or doesn't) on your hardware, please say so in [Discussions](https://github.com/swhebell/reiri_ha/discussions) so the compatibility list can grow.
 
@@ -50,7 +51,7 @@ Required information:
 
 ## Known Limitations
 
-**State Update Latency**: Due to hardware limitations, the Reiri controller may take time to report state changes. This integration latches the reported state in Home Assistant for 60 seconds after a command is sent to prevent the UI from temporarily reverting to the previous state.
+**State Update Latency**: The controller takes a few seconds to confirm most changes, and about 30 seconds for fan speed. It can occasionally take longer. After a command, Home Assistant shows the requested value until the controller confirms it, or for up to 60 seconds. Fan speed changes, which the controller sometimes drops, are checked and sent again if needed, for up to three minutes.
 
 ## Alternatives
 
@@ -60,6 +61,17 @@ If this integration does not meet your requirements, the following alternatives 
 *   **Direct DIII-Net Connection**: The underlying F1/F2 bus protocol is proprietary. Community projects (e.g., P1P2Serial) exist that attempt to reverse-engineer this protocol, though this approach requires custom hardware and carries higher implementation complexity.
 
 ## Changelog
+
+### 1.3.0
+*   Requires Home Assistant 2026.8 or later. This has been the case since 1.2.2 but was not declared.
+*   Use the changes the controller announces instead of polling every 30 seconds. The full state is still read once a minute as a safety net.
+*   Show a unit as unavailable when the controller loses contact with it, stops listing it, or cannot be reached.
+*   Restore the previous value and report an error when a command fails, instead of showing the new value for a minute.
+*   Check that fan speed changes were applied, and send them again up to three times if the controller dropped them.
+*   Honour `hvac_mode` in the `climate.set_temperature` action, so mode and temperature can be set together. When the mode changes, show the setpoint of the new mode.
+*   Ask for new credentials when the password is changed while the integration is running, instead of retrying the old one.
+*   Report a login timeout as a connection problem, not as wrong credentials.
+*   Close the connection when Home Assistant shuts down.
 
 ### 1.2.6
 *   Generate the RSA key used to connect to the controller in a background thread instead of on Home Assistant's event loop, and reuse it when reconnecting. Previously every connection could briefly freeze Home Assistant, for a second or more on low-power hardware such as a Raspberry Pi.
@@ -104,7 +116,9 @@ If this integration does not meet your requirements, the following alternatives 
 
 *   [docs/BACKLOG.md](docs/BACKLOG.md) - open items from the code review, by priority.
 *   [docs/RESEARCH.md](docs/RESEARCH.md) - Reiri hardware, protocol findings, other implementations and sources.
-*   A virtualenv with `homeassistant` and `pytest` lives in `venv/`. `python -m py_compile custom_components/reiri/*.py` is the minimum check; hassfest and HACS validation run in GitHub Actions on every push and weekly (Mondays, 03:00 UTC), always against the latest upstream actions. A rule change upstream can therefore turn `main` red without any code change.
+*   A virtualenv with `homeassistant` and `pytest` lives in `venv/`. `python -m py_compile custom_components/reiri/*.py` is the minimum check.
+*   Tests run the integration in Home Assistant against a fake hub. They need Python 3.14: `pip install -r requirements_test.txt`, then `python -m pytest`.
+*   The tests, hassfest and HACS validation run in GitHub Actions on every push and weekly (Mondays, 03:00 UTC), always against the latest upstream actions. A rule change upstream can therefore turn `main` red without any code change.
 *   Keep the `requirements` in `manifest.json` compatible with Home Assistant core: do not list packages core already depends on (for example `cryptography`), do not pin an exact version of a package core ships (use a minimum version, `>=`, instead), and keep specifiers within core's pins and constraints. Hassfest checks all three.
 
 ## License

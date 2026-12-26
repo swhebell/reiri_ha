@@ -1,17 +1,21 @@
 """Climate platform for Reiri."""
+import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
-from homeassistant.components.climate import ClimateEntity
+from homeassistant.components.climate import ATTR_HVAC_MODE, ClimateEntity
 from homeassistant.components.climate.const import (
     HVACMode,
     ClimateEntityFeature,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 from .const import DOMAIN
 from .entity import ReiriEntity
 
@@ -25,8 +29,38 @@ REIRI_TO_HA_MODE = {
     "D": HVACMode.DRY,
     "A": HVACMode.AUTO,
 }
-
 HA_TO_REIRI_MODE = {v: k for k, v in REIRI_TO_HA_MODE.items()}
+
+REIRI_TO_HA_FAN = {
+    "A": "auto",
+    "L": "low",
+    "LM": "medium-low",
+    "M": "medium",
+    "MH": "medium-high",
+    "H": "high",
+}
+HA_TO_REIRI_FAN = {v: k for k, v in REIRI_TO_HA_FAN.items()}
+
+# A requested value is shown until the controller reports it, or for this long.
+PENDING_TIMEOUT = 60
+
+# The controller sometimes drops fan speed changes without an error, so check
+# that the change landed and send it again if not.
+FAN_CHECK_DELAY = 45
+FAN_RESENDS = 3
+
+HVAC_MODE = "hvac_mode"
+TARGET_TEMPERATURE = "target_temperature"
+FAN_MODE = "fan_mode"
+SWING_MODE = "swing_mode"
+
+
+@dataclass
+class PendingValue:
+    """A value sent to the controller that it has not reported back yet."""
+
+    value: Any
+    expires: float
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -71,20 +105,43 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
         super().__init__(coordinator, client, point_id, controller_device_id)
         self._attr_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE
-        self._last_modification = {}
+        self._pending: dict[str, PendingValue] = {}
+        self._cancel_expiry: CALLBACK_TYPE | None = None
+        self._fan_check: asyncio.Task | None = None
         self._update_attrs()
 
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop timers and background checks."""
+        self._stop_fan_check()
+        if self._cancel_expiry:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        await super().async_will_remove_from_hass()
+
+    @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         self._update_attrs()
         self.async_write_ha_state()
 
+    def _resolve(self, field: str, reported: Any) -> Any:
+        """Return the value to show: the pending one, or what is reported.
+
+        A pending value is dropped once the controller reports it, so later
+        changes made elsewhere show immediately, or when it expires.
+        """
+        pending = self._pending.get(field)
+        if pending is None:
+            return reported
+        if pending.value == reported or time.monotonic() >= pending.expires:
+            del self._pending[field]
+            return reported
+        return pending.value
+
     def _update_attrs(self):
         """Update attributes from coordinator data."""
-        point_data = self.coordinator.data.get(self._point_id, {})
-        # Debug logging removed
+        point_data = self._point
 
-        
         # Name
         self._attr_name = point_data.get("name", self._point_id)
 
@@ -92,45 +149,34 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
         self._attr_current_temperature = _to_float(point_data.get("temp"))
 
         # HVAC Mode
-        if time.time() - self._last_modification.get("hvac_mode", 0) > 60:
-            if point_data.get("stat") == "off":
-                self._attr_hvac_mode = HVACMode.OFF
-            else:
-                mode = point_data.get("mode")
-                self._attr_hvac_mode = REIRI_TO_HA_MODE.get(mode, HVACMode.AUTO)
+        mode = point_data.get("mode")
+        if point_data.get("stat") == "off":
+            hvac_mode = HVACMode.OFF
+        else:
+            hvac_mode = REIRI_TO_HA_MODE.get(mode, HVACMode.AUTO)
+        self._attr_hvac_mode = self._resolve(HVAC_MODE, hvac_mode)
 
-        # Target Temperature
-        if time.time() - self._last_modification.get("target_temperature", 0) > 60:
-            mode = point_data.get("mode")
-            if mode == "C":
-                sp = point_data.get("csp")
-            elif mode == "H":
-                sp = point_data.get("hsp")
-            else:
-                sp = point_data.get("sp")
-            self._attr_target_temperature = _to_float(sp)
+        # Target Temperature, for the mode shown: while a mode change is
+        # pending that is the new mode, not the one the hub still reports.
+        setpoint_mode = HA_TO_REIRI_MODE.get(self._attr_hvac_mode, mode)
+        setpoint_key = {"C": "csp", "H": "hsp"}.get(setpoint_mode, "sp")
+        self._attr_target_temperature = self._resolve(
+            TARGET_TEMPERATURE, _to_float(point_data.get(setpoint_key))
+        )
 
         # Fan Mode
-        if time.time() - self._last_modification.get("fan_mode", 0) > 60:
-            val = point_data.get("fanstep")
-            if val == "A": self._attr_fan_mode = "auto"
-            elif val == "L": self._attr_fan_mode = "low"
-            elif val == "LM": self._attr_fan_mode = "medium-low"
-            elif val == "M": self._attr_fan_mode = "medium"
-            elif val == "MH": self._attr_fan_mode = "medium-high"
-            elif val == "H": self._attr_fan_mode = "high"
-            elif val: self._attr_fan_mode = val.lower()
-            else: self._attr_fan_mode = None
+        fanstep = point_data.get("fanstep")
+        self._attr_fan_mode = self._resolve(
+            FAN_MODE, REIRI_TO_HA_FAN.get(fanstep, fanstep.lower()) if fanstep else None
+        )
 
         # Swing/Flap Mode
-        if time.time() - self._last_modification.get("swing_mode", 0) > 60:
-            val = point_data.get("flap")
-            if val == "S":
-                self._attr_swing_mode = "swing"
-            elif val is not None:
-                self._attr_swing_mode = str(val)
-            else:
-                self._attr_swing_mode = None
+        flap = point_data.get("flap")
+        if flap == "S":
+            swing_mode = "swing"
+        else:
+            swing_mode = str(flap) if flap is not None else None
+        self._attr_swing_mode = self._resolve(SWING_MODE, swing_mode)
 
         # HVAC Modes List
         modes = [HVACMode.OFF]
@@ -189,78 +235,132 @@ class ReiriClimate(ReiriEntity, ClimateEntity):
             swing_modes.extend([str(i) for i in range(flap_steps)])
             self._attr_swing_modes = swing_modes
 
-    async def async_set_temperature(self, **kwargs):
-        """Set new target temperature."""
-        temperature = kwargs.get(ATTR_TEMPERATURE)
-        if temperature is None:
-            return
-        
-        # Optimistic update
-        self._last_modification["target_temperature"] = time.time()
-        self._attr_target_temperature = temperature
+    async def _async_send(
+        self, command: dict[str, Any], shown: dict[str, Any], timeout: float = PENDING_TIMEOUT
+    ) -> None:
+        """Send a command, showing the new values until the controller confirms.
+
+        If the command fails the previous values are restored and the caller
+        gets an error.
+        """
+        expires = time.monotonic() + timeout
+        sent = {field: PendingValue(value, expires) for field, value in shown.items()}
+        self._pending.update(sent)
+        self._update_attrs()
         self.async_write_ha_state()
-        
-        point_data = self.coordinator.data.get(self._point_id, {})
-        # Reiri expects float value as number, e.g. 24.0
-        # Use 'sp' as the generic setpoint key, independent of mode
-        await self._client.operate({self._point_id: {"sp": float(temperature)}})
-        # Do NOT refresh immediately due to latency
+
+        try:
+            await self._client.operate({self._point_id: command})
+        except Exception as err:
+            for field, pending in sent.items():
+                # Leave it alone if a newer command has replaced it.
+                if self._pending.get(field) is pending:
+                    del self._pending[field]
+            self._update_attrs()
+            self.async_write_ha_state()
+            raise HomeAssistantError(f"{self.name}: command failed: {err}") from err
+
+        self._schedule_expiry()
+
+    @callback
+    def _schedule_expiry(self) -> None:
+        """Show the reported state again once unconfirmed values expire."""
+        if self._cancel_expiry:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        if not self._pending:
+            return
+        next_expiry = min(pending.expires for pending in self._pending.values())
+
+        @callback
+        def _expired(_now) -> None:
+            self._cancel_expiry = None
+            self._update_attrs()
+            self.async_write_ha_state()
+            self._schedule_expiry()
+
+        self._cancel_expiry = async_call_later(
+            self.hass, max(next_expiry - time.monotonic(), 0) + 0.5, _expired
+        )
+
+    @staticmethod
+    def _mode_command(hvac_mode: HVACMode) -> dict[str, Any]:
+        """Return the fields that switch a unit to a mode."""
+        if hvac_mode == HVACMode.OFF:
+            return {"stat": "off"}
+        return {"stat": "on", "mode": HA_TO_REIRI_MODE[hvac_mode]}
+
+    async def async_set_temperature(self, **kwargs):
+        """Set new target temperature, and the mode if given."""
+        temperature = kwargs.get(ATTR_TEMPERATURE)
+        hvac_mode = kwargs.get(ATTR_HVAC_MODE)
+        command: dict[str, Any] = {}
+        shown: dict[str, Any] = {}
+        if hvac_mode is not None:
+            command.update(self._mode_command(hvac_mode))
+            shown[HVAC_MODE] = hvac_mode
+        if temperature is not None:
+            # 'sp' is the generic setpoint key; the hub applies it to the mode.
+            command["sp"] = float(temperature)
+            shown[TARGET_TEMPERATURE] = float(temperature)
+        if command:
+            await self._async_send(command, shown)
 
     async def async_set_hvac_mode(self, hvac_mode):
         """Set new target hvac mode."""
-        # Optimistic update
-        self._last_modification["hvac_mode"] = time.time()
-        self._attr_hvac_mode = hvac_mode
-        self.async_write_ha_state()
-
-        if hvac_mode == HVACMode.OFF:
-            await self._client.operate({self._point_id: {"stat": "off"}})
-        else:
-            reiri_mode = HA_TO_REIRI_MODE.get(hvac_mode)
-            if reiri_mode:
-                # Mode change works as single command, but ensure ON
-                cmd = {"stat": "on", "mode": reiri_mode}
-                await self._client.operate({self._point_id: cmd})
-        # Do NOT refresh immediately due to latency
-
-    async def async_set_fan_mode(self, fan_mode):
-        """Set new target fan mode."""
-        # Optimistic update
-        self._last_modification["fan_mode"] = time.time()
-        self._attr_fan_mode = fan_mode
-        self.async_write_ha_state()
-
-        # Map HA mode to Reiri string
-        val = "A"
-        if fan_mode == "low": val = "L"
-        elif fan_mode == "medium-low": val = "LM"
-        elif fan_mode == "medium": val = "M"
-        elif fan_mode == "medium-high": val = "MH"
-        elif fan_mode == "high": val = "H"
-        elif fan_mode == "auto": val = "A"
-        
-        # Fan change works as single command
-        cmd = {"fanstep": val}
-        await self._client.operate({self._point_id: cmd})
-        # Do NOT refresh immediately due to latency
+        # An unconfirmed setpoint belongs to the old mode.
+        self._pending.pop(TARGET_TEMPERATURE, None)
+        await self._async_send(self._mode_command(hvac_mode), {HVAC_MODE: hvac_mode})
 
     async def async_set_swing_mode(self, swing_mode):
         """Set new target swing operation."""
-        # Optimistic update
-        self._last_modification["swing_mode"] = time.time()
-        self._attr_swing_mode = swing_mode
-        self.async_write_ha_state()
+        # Fixed positions are sent as integers
+        value = int(swing_mode) if swing_mode.isdigit() else "S"
+        await self._async_send({"flap": value}, {SWING_MODE: swing_mode})
 
-        val = "S"
-        if swing_mode == "swing":
-            val = "S"
+    async def async_set_fan_mode(self, fan_mode):
+        """Set new target fan mode, and check that the controller applied it."""
+        self._stop_fan_check()
+        fanstep = HA_TO_REIRI_FAN.get(fan_mode, "A")
+        previous = self._point.get("fanstep")
+        await self._async_send(
+            {"fanstep": fanstep},
+            {FAN_MODE: fan_mode},
+            # Outlast every check, which decides when to give up
+            timeout=FAN_CHECK_DELAY * (FAN_RESENDS + 1) + PENDING_TIMEOUT,
+        )
+        if previous is not None and previous != fanstep:
+            self._fan_check = self.coordinator.config_entry.async_create_background_task(
+                self.hass, self._async_check_fan(fanstep, previous), f"reiri fan check {self._point_id}"
+            )
+
+    @callback
+    def _stop_fan_check(self) -> None:
+        if self._fan_check:
+            self._fan_check.cancel()
+            self._fan_check = None
+
+    async def _async_check_fan(self, fanstep: str, previous: str) -> None:
+        """Send a fan speed again if the controller silently dropped it."""
+        for resends_left in range(FAN_RESENDS, -1, -1):
+            await asyncio.sleep(FAN_CHECK_DELAY)
+            if FAN_MODE not in self._pending:
+                return  # confirmed by a push
+            await self.coordinator.async_refresh()
+            if FAN_MODE not in self._pending:
+                return  # confirmed by the full list
+            if self.available and self._point.get("fanstep") != previous:
+                break  # changed to something else meanwhile; do not override
+            if resends_left and self.available:
+                _LOGGER.debug("%s: fan speed %s not applied, sending again", self._point_id, fanstep)
+                try:
+                    await self._client.operate({self._point_id: {"fanstep": fanstep}})
+                except Exception as err:
+                    _LOGGER.debug("%s: resending fan speed failed: %s", self._point_id, err)
         else:
-            try:
-                # Send integer for positions
-                val = int(swing_mode)
-            except ValueError:
-                # Fallback to swing if invalid
-                val = "S"
-        
-        cmd = {"flap": val}
-        await self._client.operate({self._point_id: cmd})
+            _LOGGER.warning(
+                "%s: the controller did not apply fan speed %s", self.name, REIRI_TO_HA_FAN[fanstep]
+            )
+        self._pending.pop(FAN_MODE, None)
+        self._update_attrs()
+        self.async_write_ha_state()

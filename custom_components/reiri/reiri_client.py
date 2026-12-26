@@ -26,6 +26,12 @@ class ReiriAuthError(ReiriError):
     """Exception for authentication failures."""
     pass
 
+class ReiriInvalidCredentialsError(ReiriAuthError):
+    """The controller rejected the username or password."""
+
+class ReiriCommandError(ReiriError):
+    """The controller refused a request."""
+
 # Login result codes returned by the controller (see vendor webapp Controller.js).
 LOGIN_OK = "OK"
 LOGIN_BAD_CREDENTIALS = ("wrong_passwd", "no_acname")
@@ -67,6 +73,16 @@ class ReiriClient:
         # Result code from the most recent login reply, e.g. "OK", "wrong_passwd",
         # "block_period". None if no reply has been received yet.
         self.last_login_result = None
+        # Latest known state of every unit: the last point list plus the change
+        # of state ("cos") pushes received since. Replaced, never mutated.
+        self.points = {}
+        self._push_callback = None
+        self._reader_task = None
+        self._pending = None  # (command, future) for the request in flight
+
+    def set_push_callback(self, callback):
+        """Call ``callback(points)`` whenever a push changes a unit's state."""
+        self._push_callback = callback
 
     async def connect(self):
         """Connect to the Reiri controller.
@@ -82,9 +98,12 @@ class ReiriClient:
             _LOGGER.info(f"Connected to {self.uri}")
             await self._handshake()
         except (asyncio.TimeoutError, OSError) as e:
-            _LOGGER.error(f"Failed to connect to {self.uri}: {e}")
+            _LOGGER.debug("Failed to connect to %s: %s", self.uri, e)
             await self.close()
             raise ReiriConnectionError(f"Connection failed: {e}") from e
+        except ReiriError as e:
+            await self.close()
+            raise ReiriConnectionError(str(e)) from e
         except Exception as e:
             _LOGGER.exception(f"Unexpected error during connection: {e}")
             await self.close()
@@ -132,14 +151,14 @@ class ReiriClient:
                             _LOGGER.debug("Handshake successful, common key received")
                             break
         except asyncio.TimeoutError:
-            _LOGGER.error("Handshake timed out")
             raise ReiriAuthError("Handshake timed out")
         except Exception as e:
-            _LOGGER.error(f"Handshake failed: {e}")
             raise ReiriAuthError(f"Handshake failed: {e}") from e
 
     async def _recv_command(self, expected):
-        """Wait for the next message whose command matches ``expected``.
+        """Read the socket directly until a ``expected`` message arrives.
+
+        Only for use during login, before the reader task takes over.
 
         Messages are shaped ``[param1, param2, [command, payload]]``. Anything
         that does not parse or names a different command (e.g. unsolicited
@@ -211,6 +230,10 @@ class ReiriClient:
             # Only an encrypted "OK" is ever treated as success.
             if data[0] == "enc" and result == LOGIN_OK:
                 _LOGGER.info("Login successful")
+                # From here on the reader owns the socket.
+                self._reader_task = asyncio.create_task(
+                    self._read_loop(self.websocket), name="reiri reader"
+                )
                 return True
 
             _LOGGER.error("Login rejected by controller: %s", self.last_login_result)
@@ -235,19 +258,26 @@ class ReiriClient:
 
     async def ensure_connected(self):
         """Ensure that the connection is active and authenticated."""
-        if self.websocket and self._is_websocket_open():
+        if (
+            self.websocket
+            and self._is_websocket_open()
+            and self._reader_task
+            and not self._reader_task.done()
+        ):
             return
 
-        _LOGGER.info("Connection lost or not established. Reconnecting...")
+        _LOGGER.debug("Not connected, connecting to %s", self.uri)
         await self.close()
         
         try:
             await self.connect()
             if not await self.login():
-                 await self.close()
-                 raise ReiriAuthError("Login failed during reconnection")
+                result = self.last_login_result
+                if result in LOGIN_BAD_CREDENTIALS:
+                    raise ReiriInvalidCredentialsError(f"Credentials rejected ({result})")
+                raise ReiriAuthError(f"Login refused ({result})")
         except (ReiriConnectionError, ReiriAuthError) as e:
-            _LOGGER.error(f"Reconnection failed: {e}")
+            _LOGGER.debug("Connecting failed: %s", e)
             await self.close()
             raise
         except Exception as e:
@@ -255,67 +285,112 @@ class ReiriClient:
             await self.close()
             raise ReiriConnectionError(f"Reconnection failed: {e}") from e
 
-    async def get_point_list(self):
-        """Get the list of points (devices)."""
-        async with self._lock:
-            try:
-                await self.ensure_connected()
-                return await self._get_point_list_internal()
-            except (ConnectionClosed, BrokenPipeError):
-                _LOGGER.debug("Connection closed during get_point_list. Retrying...")
-                # Force close and retry once
-                await self.close()
-                await self.ensure_connected()
-                return await self._get_point_list_internal()
-
-    async def _get_point_list_internal(self):
-        msg = ["enc", None, ["mplist"]]
-        await self.websocket.send(json.dumps(msg))
-        
+    async def _read_loop(self, websocket):
+        """Read every frame: apply pushes, hand replies to the waiting request."""
+        error = ReiriConnectionError("Connection closed")
         try:
-            data = await self._recv_command("mplist")
-            if data[0] == "enc":
-                return json.loads(self._decrypt(self._payload(data)))
-            return None
+            while True:
+                raw = await websocket.recv()
+                try:
+                    self._handle_frame(raw)
+                except Exception:
+                    _LOGGER.debug("Ignoring unreadable message", exc_info=True)
+        except ConnectionClosed as e:
+            _LOGGER.debug("Connection closed by controller: %s", e)
+            error = e
+        finally:
+            if self._pending and not self._pending[1].done():
+                self._pending[1].set_exception(error)
+
+    def _handle_frame(self, raw):
+        """Process one ``[param1, param2, [command, payload]]`` message."""
+        data = json.loads(raw)
+        if not (
+            isinstance(data, list) and len(data) > 2 and isinstance(data[2], list) and data[2]
+        ):
+            return
+        command = data[2][0]
+        payload = self._payload(data)
+        if data[0] == "enc" and isinstance(payload, str):
+            payload = json.loads(self._decrypt(payload))
+
+        if command == "cos":
+            self._apply_push(payload)
+        elif self._pending and self._pending[0] == command and not self._pending[1].done():
+            # Set the baseline here, not in the waiting task, so that pushes
+            # arriving right behind the list are applied on top of it.
+            if command == "mplist" and self._is_point_list(payload):
+                self.points = payload
+            self._pending[1].set_result(payload)
+
+    @staticmethod
+    def _is_point_list(payload):
+        return isinstance(payload, dict) and all(isinstance(v, dict) for v in payload.values())
+
+    def _apply_push(self, payload):
+        """Merge a ``{point_id: {field: value}}`` delta into the known state."""
+        if not isinstance(payload, dict):
+            return
+        points = dict(self.points)
+        for point_id, delta in payload.items():
+            # Unknown points are left for the next full list.
+            if point_id in points and isinstance(delta, dict):
+                points[point_id] = {**points[point_id], **delta}
+        if points != self.points:
+            self.points = points
+            if self._push_callback:
+                self._push_callback(points)
+
+    async def _send_request(self, command, payload=None):
+        """Send one request and wait for its reply. The caller holds the lock."""
+        body = [command]
+        if payload is not None:
+            # Compact JSON without touching spaces inside values
+            body.append(self._encrypt(json.dumps(payload, separators=(",", ":"))))
+        future = asyncio.get_running_loop().create_future()
+        self._pending = (command, future)
+        try:
+            async with asyncio.timeout(self.timeout):
+                await self.websocket.send(json.dumps(["enc", None, body]))
+                return await future
         except asyncio.TimeoutError:
-            _LOGGER.debug("Timeout waiting for point list")
             # A late reply could be mistaken for the next one; start afresh.
             await self.close()
-            raise ReiriConnectionError("Timeout waiting for point list")
+            raise ReiriConnectionError(f"Timeout waiting for {command} reply") from None
+        finally:
+            self._pending = None
+
+    async def _request(self, command, payload=None):
+        """Send a request, reconnecting and retrying once if the link dropped."""
+        async with self._lock:
+            await self.ensure_connected()
+            try:
+                return await self._send_request(command, payload)
+            except (ConnectionClosed, BrokenPipeError):
+                _LOGGER.debug("Connection closed during %s. Retrying...", command)
+            await self.close()
+            await self.ensure_connected()
+            try:
+                return await self._send_request(command, payload)
+            except (ConnectionClosed, BrokenPipeError) as e:
+                await self.close()
+                raise ReiriConnectionError(f"Connection closed during {command}") from e
+
+    async def get_point_list(self):
+        """Fetch the full state of every unit: ``{point_id: point_data}``."""
+        reply = await self._request("mplist")
+        if not self._is_point_list(reply):
+            raise ReiriCommandError(f"Unexpected point list reply: {reply}")
+        return self.points
 
     async def operate(self, command):
-        """Send an operation command."""
-        async with self._lock:
-            try:
-                await self.ensure_connected()
-                return await self._operate_internal(command)
-            except (ConnectionClosed, BrokenPipeError):
-                _LOGGER.debug("Connection closed during operate. Retrying...")
-                # Force close and retry once
-                await self.close()
-                await self.ensure_connected()
-                return await self._operate_internal(command)
-
-    async def _operate_internal(self, command):
-        # command example: {"dtatcp1:1-00004": {"stat": "on"}}
-        cmd_str = json.dumps(command, separators=(",", ":"))
-        _LOGGER.debug(f"Sending command: {cmd_str}")
-        encrypted = self._encrypt(cmd_str)
-        msg = ["enc", None, ["op", encrypted]]
-        await self.websocket.send(json.dumps(msg))
-        
-        # Wait for response
-        try:
-            data = await self._recv_command("op")
-            if data[0] == "enc":
-                decrypted = self._decrypt(self._payload(data))
-                _LOGGER.debug("Operate response: %s", decrypted)
-                return json.loads(decrypted)
-            return None
-        except asyncio.TimeoutError:
-            _LOGGER.debug("Timeout waiting for operation response")
-            await self.close()
-            raise ReiriConnectionError("Timeout waiting for operation response")
+        """Send a command, e.g. ``{"dtatcp1:1-00004": {"stat": "on"}}``."""
+        _LOGGER.debug("Sending command: %s", command)
+        reply = await self._request("op", command)
+        _LOGGER.debug("Operate response: %s", reply)
+        if isinstance(reply, dict) and reply.get("result", LOGIN_OK) != LOGIN_OK:
+            raise ReiriCommandError(f"Controller refused the command ({reply['result']})")
+        return reply
 
     def _encrypt(self, plaintext):
         """Encrypt data using AES-128-CBC."""
@@ -337,11 +412,15 @@ class ReiriClient:
         return plaintext.decode('utf-8')
 
     async def close(self):
-        """Close the connection."""
-        if self.websocket:
+        """Close the connection and stop the reader."""
+        reader, self._reader_task = self._reader_task, None
+        websocket, self.websocket = self.websocket, None
+        if reader:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        if websocket:
             try:
-                await self.websocket.close()
-                _LOGGER.info("Websocket connection closed")
+                await websocket.close()
+                _LOGGER.debug("Websocket connection closed")
             except Exception:
                 pass
-            self.websocket = None
