@@ -20,17 +20,25 @@ The integration establishes a persistent WebSocket connection to the Reiri contr
 *   **Fan & Mode Control**: Supports standard operating modes and unit-specific fan speeds.
 *   **Tested Hardware**: Verified on a **Daikin VRV** setup with nine indoor units. Compatibility with other Reiri-connected models is not guaranteed. If it works (or doesn't) on your hardware, please say so in [Discussions](https://github.com/swhebell/reiri_ha/discussions) so the compatibility list can grow.
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### HACS (Recommended)
+### Marketplace or HACS (Recommended)
 
-1.  Add `https://github.com/swhebell/reiri_ha` as a Custom Repository in HACS.
-2.  Download and restart Home Assistant.
+[![Open your Home Assistant instance and open this repository in the Marketplace or HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=swhebell&repository=reiri_ha&category=integration)
+
+The button opens this repository in the Marketplace on Home Assistant 2026.11 and later, and in HACS on older versions. Or add it by hand:
+
+*   **Home Assistant 2026.11 and later**: go to **Settings > Marketplace**, choose **Add from link** and enter `https://github.com/swhebell/reiri_ha`. Home Assistant asks you to connect a GitHub account first if you have not already.
+*   **Home Assistant 2026.10 and earlier**: add `https://github.com/swhebell/reiri_ha` as a Custom Repository in HACS, with type Integration.
+
+Then install it, and restart Home Assistant if prompted.
 
 ### Manual
 
 1.  Copy the `custom_components/reiri` folder to your `config/custom_components/` directory.
 2.  Restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
@@ -52,6 +60,11 @@ If this integration does not meet your requirements, the following alternatives 
 *   **Direct DIII-Net Connection**: The underlying F1/F2 bus protocol is proprietary. Community projects (e.g., P1P2Serial) exist that attempt to reverse-engineer this protocol, though this approach requires custom hardware and carries higher implementation complexity.
 
 ## Changelog
+
+### 1.2.6
+*   Generate the RSA key used to connect to the controller in a background thread instead of on Home Assistant's event loop, and reuse it when reconnecting. Previously every connection could briefly freeze Home Assistant, for a second or more on low-power hardware such as a Raspberry Pi.
+*   Declare the integration's category and connectivity, so it can be found with the Marketplace filters.
+*   Update the installation steps for the Marketplace, which replaces HACS from Home Assistant 2026.11.
 
 ### 1.2.5
 *   Stop listing `cryptography` in the manifest requirements. Home Assistant core already provides it, and current hassfest rejects custom integrations that list it. No change in behaviour: the integration used the copy bundled with Home Assistant before, and still does.
