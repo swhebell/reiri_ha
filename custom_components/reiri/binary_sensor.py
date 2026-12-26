@@ -34,6 +34,9 @@ async def async_setup_entry(
         if "thermo" in point_data:
             entities.append(ReiriCompressorBinarySensor(coordinator, client, point_id, controller_device_id))
 
+        if "heater" in point_data:
+            entities.append(ReiriHeaterBinarySensor(coordinator, client, point_id, controller_device_id))
+
         if "name" in point_data:
             entities.append(ReiriFaultBinarySensor(coordinator, client, point_id, controller_device_id))
 
@@ -77,6 +80,28 @@ class ReiriCompressorBinarySensor(ReiriEntity, BinarySensorEntity):
         val = point_data.get("thermo")
         # "on" means compressor is running
         return val == "on"
+
+
+class ReiriHeaterBinarySensor(ReiriEntity, BinarySensorEntity):
+    """On while the unit's auxiliary heater runs.
+
+    Every unit reports the field, fitted with a heater or not, so this is
+    disabled by default.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator, client, point_id, controller_device_id):
+        """Initialize."""
+        super().__init__(coordinator, client, point_id, controller_device_id)
+        self._attr_unique_id = f"{point_id}_heater"
+        self._attr_name = f"{coordinator.data[point_id].get('name', point_id)} Auxiliary Heater"
+
+    @property
+    def is_on(self):
+        """Return true if the heater is running."""
+        return self._point.get("heater") == "on"
 
 
 class ReiriFaultBinarySensor(ReiriEntity, BinarySensorEntity):

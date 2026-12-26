@@ -37,6 +37,10 @@ and the catalog review note under Publicity, updated on 26 December 2026.
 | Units that are not the cool/heat master follow it (`mode: "T"`) | 1.4.0 |
 | Fault sensor, `hvac_action`, filter reset button | 1.4.0 |
 | Off timer, wall controller locks and `th_step`, disabled by default | 1.4.0 |
+| `climate.turn_on`, `turn_off` and `toggle` | 1.5.0 |
+| [10] Reconfigure flow; hub identified by MAC address; model and firmware shown | 1.5.0 |
+| [5] Swing hidden without a reported louvre position | 1.5.0 |
+| Climate entities only for points of type `Ac`; auxiliary heater sensor | 1.5.0 |
 
 ## High priority
 
@@ -74,25 +78,23 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   `FAN_HIGH` for the modes that map, keep `medium-low`/`medium-high` custom.
   Gets translations and icons in the UI. Also [20]: replace the two if-chains
   with one dict pair as already done for HVAC modes.
-- **[5] Swing capability default.** `flap_cap.D` defaults to 3 when missing,
-  so units without louvre data get a swing selector that does nothing. Hide
-  swing unless the capability is explicitly reported.
-- **[10] Reconfigure flow.** Let the user change the hub IP without deleting
-  the entry.
 - **[21] Diagnostics.** Add `diagnostics.py` dumping the redacted point list so
   bug reports carry the data shapes that have caused most issues.
-- **`temp` is the return-air sensor.** Reads high while the fan is off.
-  Document in the README; consider an attribute flagging the reading as stale
-  when `fan` is `off`.
+- **`temp` is the return-air sensor.** Reads high while the fan is off (in the
+  README since 1.5.0). Consider an attribute flagging the reading as stale when
+  `fan` is `off`.
 
 ## Low priority
 
 - **Two hubs would share one controller device.** The controller identifier is
-  the constant `(DOMAIN, "controller")`. Make it unique per config entry, with
-  a device registry migration.
+  the constant `(DOMAIN, "controller")`. Use the MAC address (the entry's
+  `unique_id` since 1.5.0), with a device registry migration. Unit ids such as
+  `dcpa1:1-00001` would clash between hubs too.
 - **[4] Setpoint behaviour in auto/dry/fan modes.** `sp` is `null` in
   `mplist` on this hardware, so target temperature is unknown outside cool and
   heat. Decide whether to show a low/high range in auto or hide the setpoint.
+  jamiepenney/reiri uses the setpoint of `actual_mode`, and `heat_cool` rather
+  than `auto` for Reiri's auto, which fits Home Assistant's definitions better.
 - **[14] Comment the SHA1 OAEP padding** as dictated by the hub so nobody
   "fixes" it.
 - **[15] `PARALLEL_UPDATES = 0`** in each platform, since the client already

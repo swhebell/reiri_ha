@@ -10,6 +10,15 @@
                     "password": "Password"
                 }
             },
+            "reconfigure": {
+                "title": "Change Reiri Controller Settings",
+                "description": "Update the address or credentials of this controller. Leave the password blank to keep the current one.",
+                "data": {
+                    "ip_address": "IP Address",
+                    "username": "Username",
+                    "password": "Password"
+                }
+            },
             "reauth_confirm": {
                 "title": "Re-authenticate with Reiri Controller",
                 "description": "The Reiri controller at {ip_address} rejected the stored credentials. Enter the current username and password.",
@@ -27,7 +36,9 @@
         },
         "abort": {
             "already_configured": "Controller is already configured",
-            "reauth_successful": "Re-authentication was successful"
+            "reauth_successful": "Re-authentication was successful",
+            "reconfigure_successful": "Controller settings were updated",
+            "wrong_controller": "The controller at that address is a different one. Add it as a new controller instead."
         }
     }
 }

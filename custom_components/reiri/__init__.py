@@ -6,7 +6,8 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
 
 from homeassistant.helpers import config_validation as cv, device_registry as dr
-from .const import DOMAIN, CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD, DEFAULT_PORT
+from homeassistant.helpers.device_registry import format_mac
+from .const import DOMAIN, CONF_IP_ADDRESS, CONF_USERNAME, CONF_PASSWORD, DEFAULT_PORT, is_mac
 from .reiri_client import ReiriClient
 from .coordinator import ReiriDataUpdateCoordinator
 
@@ -23,11 +24,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
 
-    # Entries created before 1.2.3 have no unique ID; adopt the IP so that
-    # duplicate controllers are rejected by the config flow.
-    if entry.unique_id is None:
-        hass.config_entries.async_update_entry(entry, unique_id=ip_address)
-
     client = ReiriClient(ip_address, username, password, DEFAULT_PORT)
 
     coordinator = ReiriDataUpdateCoordinator(hass, entry, client)
@@ -40,6 +36,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         # A retry uses a new client; do not leave this session open.
         await client.close()
         raise
+
+    # Identify the controller by its MAC address. Entries created before 1.5.0
+    # used the IP address, which can change, and before 1.2.3 nothing.
+    mac = client.info.get("macaddr")
+    if mac and not is_mac(entry.unique_id):
+        mac = format_mac(mac)
+        if not hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac):
+            hass.config_entries.async_update_entry(entry, unique_id=mac)
 
     async def _async_close(_event: Event) -> None:
         await client.close()
@@ -56,6 +60,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         manufacturer="Reiri",
         name="Reiri Controller",
         model="Reiri Hub",
+        model_id=client.info.get("model"),
+        sw_version=client.info.get("ver"),
         configuration_url=f"http://{ip_address}",
     )
 
