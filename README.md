@@ -51,7 +51,7 @@ Required information:
 
 ## Known Limitations
 
-**State Update Latency**: Due to hardware limitations, the Reiri controller may take time to report state changes. After a command, Home Assistant shows the requested value until the controller confirms it, or for up to 60 seconds. Fan speed changes, which the controller sometimes drops, are checked and sent again if needed, for up to three minutes.
+**State Update Latency**: The controller takes a few seconds to confirm most changes, and about 30 seconds for fan speed. It can occasionally take longer. After a command, Home Assistant shows the requested value until the controller confirms it, or for up to 60 seconds. Fan speed changes, which the controller sometimes drops, are checked and sent again if needed, for up to three minutes.
 
 ## Alternatives
 
