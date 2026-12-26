@@ -4,7 +4,7 @@ Open items from the September 2026 code review and the ecosystem research in
 [RESEARCH.md](RESEARCH.md). Numbers in brackets are the original review item
 numbers, kept so discussion threads stay traceable. Items are grouped by
 priority, not by area. Status as of 10 September 2026, except the Done table
-and the HACS review note under Publicity, which were updated on 5 October 2026.
+and the catalog review note under Publicity, updated on 26 December 2026.
 
 ## Done
 
@@ -18,14 +18,19 @@ and the HACS review note under Publicity, which were updated on 5 October 2026.
 | [23] Brand icon (served locally by HA 2026.3+) | 1.2.4 |
 | `via_device` to `via_device_id` migration | 1.2.2 |
 | hassfest `requirements` rule: `cryptography` dropped from the manifest (core provides it) | 1.2.5 |
+| RSA key generation moved off the event loop and reused across reconnects (catalog review request) | 1.2.6 |
+| Close the socket on failed connect, failed first refresh and reply timeout ([12]) | 1.2.6 |
+| Reply timeout covers the whole wait instead of restarting on every push | 1.2.6 |
+| Spaces in usernames and passwords no longer stripped at login | 1.2.6 |
+| Marketplace `categories` and `connectivity` in the manifest; README install steps | 1.2.6 |
 
 ## High priority
 
 - **Domain clash with jamiepenney/reiri.** Both integrations declare domain
   `reiri`. Open an issue on their repo proposing coordination: a rename on
-  their side, or merging effort. This project is older, released and queued
-  for the HACS default list (PR hacs/default#10821), so it has the stronger
-  claim to the domain.
+  their side, or merging effort. This project is older and released, so it has
+  the stronger claim to the domain. The Marketplace refuses to install two
+  repositories with the same domain, so users can only have one of them.
 - **Fan speed writes need verify-and-retry.** The DCPH01 write-up shows the hub
   silently drops `fanstep` writes. Confirm on this hardware, then: write
   optimistically, read back after ~45 s, re-send up to three times, resync if
@@ -34,18 +39,26 @@ and the HACS review note under Publicity, which were updated on 5 October 2026.
   unavailable when its point disappears from `coordinator.data` or the
   coordinator fails, instead of freezing on stale values. `ReiriClimate`
   currently overrides `_handle_coordinator_update` and always writes state.
-- **[12] Timeouts leave the socket in an unknown state.** `get_point_list` and
-  `operate` retry only on `ConnectionClosed`/`BrokenPipeError`. A
-  `ReiriConnectionError` from a read timeout is not retried and the socket is
-  kept. Close the socket on timeout so the next poll reconnects cleanly, but
-  see the session-pool note below before making reconnects more aggressive.
+- **Credentials changed while running.** A rejected login during a reconnect
+  surfaces as `UpdateFailed`, so the old password is retried indefinitely and
+  the reauth flow only starts after a reload. Have the coordinator raise
+  `ConfigEntryAuthFailed` when `last_login_result` is a bad-credentials code.
+- **Failed commands look successful.** The `async_set_*` methods latch the new
+  state for 60 s before calling `operate`. If it raises or the hub refuses,
+  clear the latch and restore the previous value.
 - **Respect the hub's session pool.** The hub goes silent for minutes if too
-  many sessions are opened. Keep exactly one session, close cleanly on unload,
-  and cap reconnect backoff at five minutes. Audit config-flow validation,
-  which opens and closes a second session while the integration is running.
+  many sessions are opened. Sessions are closed on unload and, since 1.2.6, on
+  failed setup and timeouts; backoff is capped at five minutes. Still to do:
+  audit config-flow validation, which opens and closes a second session while
+  the integration is running.
 
 ## Medium priority
 
+- **`climate.set_temperature` ignores `hvac_mode`.** Setting mode and
+  temperature in one action only changes the temperature.
+- **Login timeouts are reported as bad credentials.** `_validate_input` in
+  `config_flow.py` maps every login exception to `PermissionError`; a
+  `ReiriAuthError` from a timeout should show as `cannot_connect`.
 - **Use `cos` pushes instead of, or alongside, polling.** The hub pushes
   change-of-state deltas several times a minute. Take an `mplist` baseline
   after login, apply `cos` deltas as they arrive, and poll `mplist` only as a
@@ -79,6 +92,9 @@ and the HACS review note under Publicity, which were updated on 5 October 2026.
 
 ## Low priority
 
+- **Two hubs would share one controller device.** The controller identifier is
+  the constant `(DOMAIN, "controller")`. Make it unique per config entry, with
+  a device registry migration.
 - **[4] Setpoint behaviour in auto/dry/fan modes.** `sp` is `null` in
   `mplist` on this hardware, so target temperature is unknown outside cool and
   heat. Decide whether to show a low/high range in auto or hide the setpoint.
@@ -108,8 +124,16 @@ and the HACS review note under Publicity, which were updated on 5 October 2026.
 - Post in Share your Projects and r/homeassistant. Drafts are in the local,
   gitignored `dev_tools/announcement_drafts.md`; include model numbers DCPH01,
   DCPH02, DCPA01.
-- Watch hacs/default#10821 for the bot's checks and any reviewer comments. It
-  was open and queued as of 5 October 2026. The PR's checks clone this repo's
+- Get into the Marketplace catalog. HACS became the built-in Marketplace in
+  Home Assistant 2026.11; submissions still go through hacs/default. Our PR,
+  hacs/default#10821, got one change request on 20 October 2026 (RSA key
+  generation on the event loop, fixed in 1.2.6) and was closed as stale on
+  26 November 2026. Once 1.2.6 is released, reply on that PR with what changed
+  and links to the release and the validation runs, as the reviewer asked.
+- GitHub disables the Validate workflow after 60 days without repository
+  activity (it did in December 2026). Re-enable it with
+  `gh workflow enable validate.yml` before relying on it for a release.
+- The catalog PR's checks clone this repo's
   default branch and run `ghcr.io/home-assistant/hassfest:latest` on it, so
   keep `main` green, and do not add any other file whose name ends in
   `manifest.json` (the hassfest job requires exactly one). HACS also asks for
