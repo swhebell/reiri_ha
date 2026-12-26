@@ -63,6 +63,9 @@ If this integration does not meet your requirements, the following alternatives 
 
 ### 1.2.6
 *   Generate the RSA key used to connect to the controller in a background thread instead of on Home Assistant's event loop, and reuse it when reconnecting. Previously every connection could briefly freeze Home Assistant, for a second or more on low-power hardware such as a Raspberry Pi.
+*   Close the connection when setup or the handshake fails, or when the controller does not reply in time. Connections left open could use up the controller's few sessions and make it stop responding.
+*   Apply the reply timeout to the whole wait. Previously every unrelated message from the controller restarted it, so a lost reply could block updates and commands indefinitely.
+*   Keep spaces in the username and password when logging in.
 *   Declare the integration's category and connectivity, so it can be found with the Marketplace filters.
 *   Update the installation steps for the Marketplace, which replaces HACS from Home Assistant 2026.11.
 

@@ -62,7 +62,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator = ReiriDataUpdateCoordinator(hass, client)
     
     # Fetch initial data
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        # HA retries setup with a new client; do not leave this session open.
+        await client.close()
+        raise
 
     # Register the controller device
     device_registry = dr.async_get(hass)

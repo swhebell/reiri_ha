@@ -1,13 +1,16 @@
 import asyncio
 import json
 import logging
-import websockets
 import base64
 from cryptography.hazmat.primitives.asymmetric import rsa, padding as asym_padding
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding as sym_padding
+# Import by name: "import websockets" alone defers these to first use, which
+# would be on the event loop.
+from websockets import connect as ws_connect
+from websockets.exceptions import ConnectionClosed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,19 +69,25 @@ class ReiriClient:
         self.last_login_result = None
 
     async def connect(self):
-        """Connect to the Reiri controller."""
+        """Connect to the Reiri controller.
+
+        Closes the socket on failure: the controller has a small session pool
+        and goes silent if sessions are left open.
+        """
         _LOGGER.debug(f"Initiating connection to {self.uri}")
         try:
             # Before opening the socket, so no hub session is held meanwhile.
             await self._ensure_key_pair()
-            self.websocket = await asyncio.wait_for(websockets.connect(self.uri), timeout=self.timeout)
+            self.websocket = await asyncio.wait_for(ws_connect(self.uri), timeout=self.timeout)
             _LOGGER.info(f"Connected to {self.uri}")
             await self._handshake()
         except (asyncio.TimeoutError, OSError) as e:
             _LOGGER.error(f"Failed to connect to {self.uri}: {e}")
+            await self.close()
             raise ReiriConnectionError(f"Connection failed: {e}") from e
         except Exception as e:
             _LOGGER.exception(f"Unexpected error during connection: {e}")
+            await self.close()
             raise ReiriConnectionError(f"Unexpected connection error: {e}") from e
 
     async def _ensure_key_pair(self):
@@ -101,26 +110,27 @@ class ReiriClient:
             msg = [None, None, ["sys_info", self.public_pem]]
             await self.websocket.send(json.dumps(msg))
 
-            # Receive Common Key
-            while True:
-                response = await asyncio.wait_for(self.websocket.recv(), timeout=self.timeout)
-                data = json.loads(response)
-                if isinstance(data, list) and len(data) > 2 and isinstance(data[2], list):
-                    cmd = data[2][0]
-                    payload = data[2][1]
-                    if cmd == "sys_info" and isinstance(payload, dict) and "common_key" in payload:
-                        ciphertext = base64.b64decode(payload["common_key"])
-                        self.common_key = self.private_key.decrypt(
-                            ciphertext,
-                            asym_padding.OAEP(
-                                mgf=asym_padding.MGF1(algorithm=hashes.SHA1()),
-                                algorithm=hashes.SHA1(),
-                                label=None
+            # Receive Common Key. The timeout covers the whole wait, not each frame.
+            async with asyncio.timeout(self.timeout):
+                while True:
+                    response = await self.websocket.recv()
+                    data = json.loads(response)
+                    if isinstance(data, list) and len(data) > 2 and isinstance(data[2], list):
+                        cmd = data[2][0]
+                        payload = data[2][1]
+                        if cmd == "sys_info" and isinstance(payload, dict) and "common_key" in payload:
+                            ciphertext = base64.b64decode(payload["common_key"])
+                            self.common_key = self.private_key.decrypt(
+                                ciphertext,
+                                asym_padding.OAEP(
+                                    mgf=asym_padding.MGF1(algorithm=hashes.SHA1()),
+                                    algorithm=hashes.SHA1(),
+                                    label=None
+                                )
                             )
-                        )
-                        self.iv = self.common_key
-                        _LOGGER.debug("Handshake successful, common key received")
-                        break
+                            self.iv = self.common_key
+                            _LOGGER.debug("Handshake successful, common key received")
+                            break
         except asyncio.TimeoutError:
             _LOGGER.error("Handshake timed out")
             raise ReiriAuthError("Handshake timed out")
@@ -135,23 +145,25 @@ class ReiriClient:
         that does not parse or names a different command (e.g. unsolicited
         pushes) is skipped. Returns the parsed message; raises
         asyncio.TimeoutError if nothing matching arrives within ``timeout``.
+        The timeout covers the whole wait; skipped messages do not extend it.
         """
-        while True:
-            response = await asyncio.wait_for(self.websocket.recv(), timeout=self.timeout)
-            try:
-                data = json.loads(response)
-            except (TypeError, ValueError):
-                _LOGGER.debug("Ignoring non-JSON message from controller")
-                continue
-            if (
-                isinstance(data, list)
-                and len(data) > 2
-                and isinstance(data[2], list)
-                and data[2]
-                and data[2][0] == expected
-            ):
-                return data
-            _LOGGER.debug("Ignoring unexpected message while waiting for %r", expected)
+        async with asyncio.timeout(self.timeout):
+            while True:
+                response = await self.websocket.recv()
+                try:
+                    data = json.loads(response)
+                except (TypeError, ValueError):
+                    _LOGGER.debug("Ignoring non-JSON message from controller")
+                    continue
+                if (
+                    isinstance(data, list)
+                    and len(data) > 2
+                    and isinstance(data[2], list)
+                    and data[2]
+                    and data[2][0] == expected
+                ):
+                    return data
+                _LOGGER.debug("Ignoring unexpected message while waiting for %r", expected)
 
     @staticmethod
     def _payload(data):
@@ -169,8 +181,9 @@ class ReiriClient:
             "passwd": self.password,
             "uuid": None
         }
-        # The controller expects compact JSON
-        login_data = json.dumps(payload).replace(" ", "")
+        # The controller expects compact JSON. Use separators rather than
+        # stripping spaces, which would alter credentials that contain them.
+        login_data = json.dumps(payload, separators=(",", ":"))
         
         try:
             encrypted_payload = self._encrypt(login_data)
@@ -248,7 +261,7 @@ class ReiriClient:
             try:
                 await self.ensure_connected()
                 return await self._get_point_list_internal()
-            except (websockets.exceptions.ConnectionClosed, BrokenPipeError):
+            except (ConnectionClosed, BrokenPipeError):
                 _LOGGER.debug("Connection closed during get_point_list. Retrying...")
                 # Force close and retry once
                 await self.close()
@@ -266,6 +279,8 @@ class ReiriClient:
             return None
         except asyncio.TimeoutError:
             _LOGGER.debug("Timeout waiting for point list")
+            # A late reply could be mistaken for the next one; start afresh.
+            await self.close()
             raise ReiriConnectionError("Timeout waiting for point list")
 
     async def operate(self, command):
@@ -274,7 +289,7 @@ class ReiriClient:
             try:
                 await self.ensure_connected()
                 return await self._operate_internal(command)
-            except (websockets.exceptions.ConnectionClosed, BrokenPipeError):
+            except (ConnectionClosed, BrokenPipeError):
                 _LOGGER.debug("Connection closed during operate. Retrying...")
                 # Force close and retry once
                 await self.close()
@@ -283,7 +298,7 @@ class ReiriClient:
 
     async def _operate_internal(self, command):
         # command example: {"dtatcp1:1-00004": {"stat": "on"}}
-        cmd_str = json.dumps(command).replace(" ", "")
+        cmd_str = json.dumps(command, separators=(",", ":"))
         _LOGGER.debug(f"Sending command: {cmd_str}")
         encrypted = self._encrypt(cmd_str)
         msg = ["enc", None, ["op", encrypted]]
@@ -299,6 +314,7 @@ class ReiriClient:
             return None
         except asyncio.TimeoutError:
             _LOGGER.debug("Timeout waiting for operation response")
+            await self.close()
             raise ReiriConnectionError("Timeout waiting for operation response")
 
     def _encrypt(self, plaintext):
