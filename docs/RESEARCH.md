@@ -129,6 +129,39 @@ nine indoor units, point IDs `dcpa1:1-00001` to `-00010`:
 - Every unit reports `csp_range`, `hsp_range`, `sp_step`, `csp_limit`,
   `hsp_limit` and `temp_limit`.
 
+## Hub data this integration does not use
+
+From the vendor web app's source and read-only requests to this project's hub
+on 26 December 2026.
+
+Unit fields present in `mplist` and `cos`:
+
+- `error` and `alert`: per the vendor app, `{code: bool}`, where a true value is
+  an active fault or alert. Absent on all nine units, so not seen live.
+- `ch_master`: the unit may choose heating or cooling. The vendor app never
+  sends `C` or `H` to other units; it sends `mode: "T"` (follow the master).
+  `sys_id` appears to group units on the same outdoor unit. `actual_mode` is
+  the mode in effect.
+- `defrost`, `fan`, `heater`, `foff` (forced off), `fthoff` (forced thermostat
+  off): `"on"`/`"off"`.
+- `th_step`: 0 when idle, 6 to 12 on running units. Not used by the vendor app;
+  probably cooling demand, scale unknown.
+- `otemp` is 0 on a unit that has no reading, which is not a temperature.
+- Writable: `cl_filter: "on"` clears the filter sign; `off_timer` and
+  `off_duration`; `rop_proh`, `rmode_proh`, `rsp_proh`, `rfan_proh` lock the
+  wall controller; `csp_limit`/`hsp_limit` with `_valid` flags; `sb_csp` and
+  `sb_hsp` setback; `pwfl` and `eco` where `opt_cap` allows (not on these units).
+
+Requests:
+
+- Answered: `data` `trend_point_list` and `get_trend` (5-minute temperature and
+  setpoint history), `data` `get_history` (event log, includes logins),
+  `get_controller_info`, `get_option`, `get_time_info`, `scene`, `schedule`,
+  `interlock`. `meter_point_list` is empty.
+- No reply at all on this hub: `optime_point_list`, `daily_op_time`,
+  `ppd_point_list` (energy share), `daily_error_info`, `changeover`
+  `get_groups`, `rt_en` `get_data`.
+
 ## Sources
 
 - Daikin Solutions Reiri FAQ: <https://www.daikin-solutions.com/faq>

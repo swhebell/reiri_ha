@@ -47,8 +47,23 @@ and the catalog review note under Publicity, updated on 26 December 2026.
   audit config-flow validation, which opens and closes a second session while
   the integration is running.
 
+- **Outdoor temperature of 0 is not a reading.** A unit without one reports
+  `otemp: 0`, shown as 0 degrees. Report unknown, without hiding a real 0:
+  compare with the other units, or require the unit to have reported non-zero.
+- **Units that follow another unit's mode.** Where `ch_master` is false the
+  vendor app sends `mode: "T"`, never `C` or `H`. We send `C`/`H`. Test what the
+  hub does with each, then offer only the modes such a unit can use.
+- **Fault sensor.** Expose `error` and `alert` (`{code: bool}`) per unit as a
+  problem sensor with the active codes as an attribute.
+
 ## Medium priority
 
+- **Reset filter button.** Send `cl_filter: "on"`, as the vendor app does.
+- **More unit state.** `hvac_action` (cooling, heating, fan, idle, defrosting)
+  from `fan`, `thermo`, `defrost` and `actual_mode`; `th_step` as a diagnostic
+  sensor, disabled by default.
+- **Off timer and wall controller locks.** Number and switch entities for
+  `off_timer`/`off_duration` and the `*_proh` fields, disabled by default.
 - **[7] Setpoint limits and step.** Expose `min_temp`, `max_temp` and
   `target_temperature_step` from `csp_range`/`hsp_range` and `sp_step`, which
   every unit reports. Pick the range by active mode.
